@@ -2,7 +2,7 @@
 
 ## Learning objective
 
-Trace this Vue 3.5 application's startup, distinguish component setup from rendering, and explain what Vite and TypeScript each check. This phase intentionally uses static copy before introducing reactivity.
+Trace this Vue 3.5.46 application's startup and reactive mock chat, distinguish component setup from rendering, and explain what Vite and TypeScript each check. Phase 1 established the shell; Phase 2 adds refs, computed values, input binding, list rendering and asynchronous cleanup. Examples of `reactive`, watchers, `v-show` and Options API below are documentation-only.
 
 ## From the browser document to the page
 
@@ -20,7 +20,7 @@ createApp(App).mount('#app')
 
 A `.vue` file is a Single-File Component (SFC). It can contain a `<script setup lang="ts">` block, a `<template>` and a `<style>` block. Vite's Vue plugin compiles these into JavaScript and CSS; browsers do not execute `.vue` source directly.
 
-In `ChatPage.vue`, the setup block declares `connectionNotice`. The template displays it with `{{ connectionNotice }}`. `lang="ts"` enables TypeScript syntax and tooling; a plain constant is enough because this copy never changes.
+In `ChatPage.vue`, the setup block declares the draft and messages with `ref`, and send eligibility with `computed`. The template reads those bindings directly. `lang="ts"` enables TypeScript syntax and tooling; fixed configuration such as `MAX_MESSAGE_LENGTH` remains an ordinary constant.
 
 `<script setup>` is compiler syntax for component setup. Its instance initialization runs when a component instance is created. Imports remain module imports. Vue separately compiles the template into rendering code; subsequent reactive updates do not rerun all setup statements. Remounting creates a new instance and runs setup again.
 
@@ -30,9 +30,141 @@ A React function component's body participates in rendering and can run repeated
 
 Vue templates use HTML-based syntax: `class`, `for` on labels, and interpolation with double braces. React JSX uses `className`, `htmlFor`, and `{expression}`. Both can compose imported components, but Vue templates are compiled with framework-specific semantics.
 
-In the current page, `disabled` is a literal native boolean attribute, not reactive state. A future `:disabled="isSending"` would bind an expression; writing `disabled="false"` still disables a native control because the attribute is present. Interpolation renders text, not raw HTML.
+The page uses `:disabled="!canSend"` to bind an expression; writing `disabled="false"` would still disable a native control because the literal attribute is present. Both roles use `{{ message.content }}` to render text, not HTML.
 
-The form controls have labels and explanatory text even while disabled. Native disabled controls cannot be edited or activated and are normally skipped during keyboard tab navigation. This shell does not pretend to send anything.
+The textarea has a label, keyboard hint, count and length validation. Send is a native submit button. Native disabled controls cannot be activated and are normally skipped during keyboard tab navigation; the textarea stays editable during a reply so the next draft is preserved.
+
+## Refs, dependency tracking and rendering
+
+In [ChatPage.vue](../../src/pages/ChatPage.vue), `draft`, `messages`, `isPending`, `error` and `isComposing` are instance-local refs. Script reads/writes use `.value`; top-level template bindings unwrap automatically. `ref` can hold primitives or reassignable objects. An object/array inside a normal ref becomes deeply reactive: `messages.value.push(...)` is tracked, and `messages.value = []` replaces the list on clear.
+
+Unwrapping is not universal: a ref stored inside a plain nested object is not a top-level template binding, and refs stored as reactive array/Map entries still require `.value`. Our message records contain plain field values, so neither caveat applies to `message.content`. Destructuring `const { value } = draft` would also capture a string snapshot instead of retaining the ref.
+
+Vue tracks reactive reads during rendering or a computed getter and invalidates dependent work on writes. Changing a ref is immediate; DOM patches are batched. Code needing the updated DOM can `await nextTick()`. Our page needs no DOM measurement; tests await Vue Test Utils interactions and timer completion.
+
+React's `useState` setter schedules a new render with a new state snapshot; mutating a React state array is not the update mechanism. Here the template's rendering reacts to tracked writes without rerunning setup. Handlers close over stable ref objects and read their current values. Vue refs also differ from React `useRef`: changing React `.current` alone does not request rendering.
+
+See [Vue reactivity fundamentals](https://vuejs.org/guide/essentials/reactivity-fundamentals.html) and [nextTick](https://vuejs.org/api/general.html#nexttick).
+
+## Derived state with computed
+
+Actual page code:
+
+```ts
+const characterCount = computed(() => draft.value.length)
+const isOverLimit = computed(() => characterCount.value > MAX_MESSAGE_LENGTH)
+const canSend = computed(
+  () =>
+    !isPending.value && !isComposing.value && !isOverLimit.value && draft.value.trim().length > 0,
+)
+```
+
+`computed` returns a read-only ref here. Its getter tracks the reactive values it reads and caches the result until a dependency changes. It is a derivation, not a place to submit messages, start timers or change other refs. `canSend` is the single rule used by the button and handler; there is no separately writable validity flag to synchronize.
+
+In React, this inexpensive boolean would normally be calculated directly during each render; `useMemo` is optional optimization. Vue setup does not rerun on edits, so an ordinary `const canSend = draft.value.length > 0` would freeze a setup-time result. `computed` establishes a continuing relationship without an explicit dependency array. See [computed caching and side-effect rules](https://vuejs.org/guide/essentials/computed.html).
+
+## Directives in the actual chat
+
+| Syntax                                                 | Purpose in the page                                                           | React comparison                                                                         |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `v-model="draft"`                                      | Synchronizes textarea value and input; retains raw whitespace until accepted. | Comparable to wiring `value` and `onChange`, with Vue handling the native input binding. |
+| `v-if` / `v-else`                                      | Switches between empty state and messages.                                    | Conditional JSX mounting.                                                                |
+| `v-if` / `v-else-if` / `v-else`                        | Selects pending, error or temporary-chat notice.                              | A conditional expression selecting one branch.                                           |
+| `v-for="message in messages"` + `:key="message.id"`    | Renders records with stable identity.                                         | `messages.map(...)` with a stable React key.                                             |
+| `:disabled`, `:aria-invalid`, `:datetime`              | Binds properties/attributes to expressions.                                   | Dynamic JSX prop expressions.                                                            |
+| `:class="{ 'message-user': message.role === 'user' }"` | Applies the user bubble style conditionally.                                  | A conditional `className` expression.                                                    |
+| `@submit.prevent="sendMessage"`                        | Handles form submission and prevents navigation.                              | `onSubmit` with `event.preventDefault()`.                                                |
+| `@click`, `@keydown.enter`                             | Clears chat or filters Enter key events.                                      | Native click/key handlers with explicit checks.                                          |
+
+`:` abbreviates `v-bind`; `@` abbreviates `v-on`. The Enter handler applies `preventDefault` only after checking Shift and IME, so it does not break newline insertion or candidate confirmation. `v-model` itself defers updates during composition; the explicit guard also protects the form from submitting older committed text. See [forms](https://vuejs.org/guide/essentials/forms.html) and [event modifiers](https://vuejs.org/guide/essentials/event-handling.html#event-modifiers).
+
+Keys belong to message identities, not positions or freshly generated values in a template. Message creation assigns each UUID once. CSS `white-space: pre-wrap` preserves text newlines without introducing an HTML renderer.
+
+## Async work and lifecycle
+
+Read `sendMessage`, `cancelPendingReply` and `clearChat` in the page alongside [requestMockReply](../../src/features/chat/mocks/mock-reply.ts). The handler sets pending and appends the user message before its first `await`; even two events before a DOM patch see the updated guard. The mock function owns a timer, while the page owns its cancellation signal and request identity.
+
+`onUnmounted(cancelPendingReply)` is registered synchronously during setup. Vue disposes component reactive effects, but external timers need explicit cleanup. Clearing/unmounting invalidates the handle and aborts the timer. Every async completion checks that it still owns the current request, including `finally`, so it cannot reset a replacement request's pending state. The mock rejection is caught; cancellation does not become a visible failure.
+
+This is event-driven work with an explicit owner, not a translation of React `useEffect` dependency patterns. A React effect can have cleanup too, but Vue setup does not rerun whenever state changes. See [onUnmounted](https://vuejs.org/api/composition-api-lifecycle.html#onunmounted) and the [chat lifecycle contract](../features/chat.md).
+
+## Documentation-only: reactive objects and destructuring
+
+This isolated example is not used by the chat:
+
+```ts
+import { computed, reactive } from 'vue'
+
+const preferences = reactive({ showHelp: true, appearance: { compact: false } })
+const helpLabel = computed(() => (preferences.showHelp ? 'Hide help' : 'Show help'))
+preferences.appearance.compact = true
+const { showHelp } = preferences // A boolean snapshot; future writes are not tracked here.
+```
+
+`reactive` returns a Proxy that observes object property reads/writes, including nested objects. Use the proxy, not the original raw object. It suits grouped object state, but cannot wrap a primitive or preserve consumers of an old proxy if you replace the whole variable. Reading `preferences.showHelp` in a getter preserves the dependency; destructuring a primitive loses it. `toRefs` can retain property connections when extraction is necessary. Destructuring a nested object retains that object's proxy, but will not follow a later replacement of the parent property.
+
+Vue 3.5 has compiler-supported reactive destructuring of `defineProps` inside `<script setup>`; that special case does not make ordinary JavaScript destructuring reactive. This phase adds no props lesson. See [reactive limitations](https://vuejs.org/guide/essentials/reactivity-fundamentals.html#limitations-of-reactive) and [reactive props destructure](https://vuejs.org/api/sfc-script-setup.html#reactive-props-destructure).
+
+## Documentation-only: v-show and effects
+
+This standalone SFC illustrates genuine side effects without adding them to the app:
+
+```vue
+<script setup lang="ts">
+import { reactive, watch, watchEffect } from 'vue'
+
+const panel = reactive({ showHelp: false })
+const originalTitle = document.title
+
+watch(
+  () => panel.showHelp,
+  (visible, _previous, onCleanup) => {
+    const timer = setTimeout(() => console.info('Help visibility:', visible), 300)
+    onCleanup(() => clearTimeout(timer))
+  },
+)
+
+watchEffect((onCleanup) => {
+  document.title = panel.showHelp ? 'Help is open' : originalTitle
+  onCleanup(() => {
+    document.title = originalTitle
+  })
+})
+</script>
+
+<template>
+  <button type="button" @click="panel.showHelp = !panel.showHelp">Toggle help</button>
+  <p v-show="panel.showHelp">This help stays mounted while hidden.</p>
+</template>
+```
+
+`watch` observes the explicit source getter and is lazy by default. Its callback can use old/new values; reads inside that callback do not expand its tracked source. `watchEffect` runs immediately and tracks synchronous reactive reads automatically. Reads after the first `await` are not tracked. Both are for effects such as this logging/title update, not pure calculations like `canSend`.
+
+The callbacks register cleanup before returning, so a superseded timer cannot log stale state and unmount restores the title. Watchers created synchronously in setup stop automatically with the component. The callback `onCleanup` API works in Vue 3.5; the newer `onWatcherCleanup` alternative requires synchronous registration before any `await`. No deep watcher is needed. See [watchers and cleanup](https://vuejs.org/guide/essentials/watchers.html).
+
+`v-if` mounts/destroys its branch and can skip initial work. `v-show` always renders it and toggles `display`; child state/effects remain mounted while hidden. It suits frequent visibility toggles when keeping the subtree is intentional. Our chat uses `v-if` because only the current status/empty branch is needed. See [conditional rendering](https://vuejs.org/guide/essentials/conditional.html).
+
+## Documentation-only: a small Options API comparison
+
+```ts
+import { defineComponent } from 'vue'
+
+export default defineComponent({
+  data: () => ({ draft: '' }),
+  computed: {
+    characterCount(): number {
+      return this.draft.length
+    },
+  },
+  methods: {
+    clearDraft() {
+      this.draft = ''
+    },
+  },
+})
+```
+
+Options API groups declarations by options and exposes them through `this`; Composition API groups related behavior with imported functions and lexical variables. Both use Vue's reactive rendering. The app consistently uses Composition API with `<script setup lang="ts">`; the example is not a second implementation.
 
 ## Scoped and global CSS
 
@@ -50,9 +182,10 @@ The `@/` alias appears in both [Vite configuration](../../vite.config.ts) and [T
 
 ## Self-check and next task
 
-Trace `index.html → main.ts → App.vue → ChatPage.vue`. Change the static notice, observe the dev server update, then restore it. Explain why this edit needs neither React state nor a Vue `ref`, and why the smoke test checks that notice.
+1. Add a `remainingCharacters` computed display next to the existing count. Derive it from the limit and character count, without a watcher or extra writable ref. At 1,995 units it should show 5 remaining; at 2,001 it should clearly show 1 over the limit and keep Send disabled.
+2. Explain why `canSend` should be computed rather than copied into a ref by a watcher. Trace whitespace → valid draft → pending → failure. Identify every source the watcher would need and the duplicated-state/timing problems it would introduce. Expected conclusion: eligibility is derived data, not a side effect.
 
-The next separate task is an in-memory mock chat using `ref`, `v-model`, events and `v-for` with stable message keys. At that point, learn `.value` in script versus template unwrapping. Do not add that behavior as part of Phase 1.
+Next task: component communication (typed props/emits, then models/slots where useful) and a REST connection after agreeing on the backend contract. Do not infer endpoints or add streaming, accounts or persistence in this phase.
 
 ## References
 
