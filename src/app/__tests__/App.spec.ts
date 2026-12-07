@@ -5,7 +5,7 @@ import App from '@/app/App.vue'
 enableAutoUnmount(afterEach)
 
 describe('Application shell', () => {
-  it('renders the empty conversation with labeled, disabled messaging controls', () => {
+  it('renders an empty temporary chat with an editable labeled composer', () => {
     const wrapper = mount(App)
 
     expect(wrapper.get('h1').text()).toBe('Health & Beauty AI Assistant')
@@ -15,17 +15,20 @@ describe('Application shell', () => {
     expect(wrapper.get('#conversation-heading').text()).toBe('Conversation')
 
     const input = wrapper.get('textarea')
-    const sendButton = wrapper.get('button')
-    const notice = wrapper.get('#connection-notice')
+    const sendButton = wrapper.get<HTMLButtonElement>('button[type="submit"]')
 
     expect(wrapper.get('label').attributes('for')).toBe(input.attributes('id'))
     expect(wrapper.get('label').text()).toBe('Message')
-    expect(input.element.disabled).toBe(true)
+    expect(input.element.disabled).toBe(false)
     expect(input.element.value).toBe('')
     expect(sendButton.element.disabled).toBe(true)
     expect(sendButton.text()).toBe('Send')
-    expect(input.attributes('aria-describedby')).toBe(notice.attributes('id'))
-    expect(sendButton.attributes('aria-describedby')).toBe(notice.attributes('id'))
-    expect(notice.text()).toBe('Chat is not connected yet. Messaging is unavailable.')
+    expect(input.attributes('aria-describedby')).toContain('character-count')
+    expect(wrapper.get('#character-count').text()).toBe('0 / 2000 characters')
+    expect(wrapper.text()).toContain('Simulated replies · No LLM')
+    expect(wrapper.get('[role="status"]').text()).toContain(
+      'Clearing or reloading removes all messages.',
+    )
+    expect(wrapper.text()).toContain('Not for diagnosis or treatment.')
   })
 })
