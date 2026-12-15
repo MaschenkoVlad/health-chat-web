@@ -2,7 +2,8 @@ export const MOCK_REPLY_DELAY_MS = 600
 export const MOCK_ERROR_COMMAND = '/error'
 
 /**
- * Returns a fixed demo fixture after a cancellable delay; never calls a network or LLM.
+ * Test-only Phase 2 fixture; returns fixed text after a cancellable delay.
+ * Runtime chat uses the REST API and never falls back to this function.
  *
  * @param content - Accepted message text; `/error` rejects to demonstrate recovery.
  * @param signal - Owned by the caller; abort clears the timer and rejects with AbortError.

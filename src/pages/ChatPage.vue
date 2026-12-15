@@ -1,93 +1,27 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref } from 'vue'
-import { MOCK_ERROR_COMMAND, requestMockReply } from '@/features/chat/mocks/mock-reply'
+import ChatInput from '@/features/chat/components/ChatInput.vue'
+import MessageList from '@/features/chat/components/MessageList.vue'
+import ModelSelector from '@/features/chat/components/ModelSelector.vue'
+import { useChat } from '@/features/chat/composables/useChat'
+import { MAX_MESSAGE_LENGTH } from '@/features/chat/types'
 
-/** Runtime-only display record, not a backend DTO. See docs/features/chat.md. */
-interface ChatMessage {
-  id: string
-  role: 'user' | 'assistant'
-  content: string
-  createdAt: string
-}
-
-const MAX_MESSAGE_LENGTH = 2_000
-const draft = ref('')
-const messages = ref<ChatMessage[]>([])
-const isPending = ref(false)
-const error = ref<string | null>(null)
-const isComposing = ref(false)
-
-const characterCount = computed(() => draft.value.length)
-const isOverLimit = computed(() => characterCount.value > MAX_MESSAGE_LENGTH)
-const canSend = computed(
-  () =>
-    !isPending.value && !isComposing.value && !isOverLimit.value && draft.value.trim().length > 0,
-)
-
-// This handle is not rendered; it identifies the one request owned by this page instance.
-let activeRequest: AbortController | undefined
-
-function appendMessage(role: ChatMessage['role'], content: string) {
-  messages.value.push({
-    id: crypto.randomUUID(),
-    role,
-    content,
-    createdAt: new Date().toISOString(),
-  })
-}
-
-/** Accept once, then ignore every completion whose owner was cleared or unmounted. */
-async function sendMessage() {
-  if (!canSend.value) return
-
-  const content = draft.value.trim()
-  const request = new AbortController()
-  activeRequest = request
-  isPending.value = true
-  error.value = null
-  appendMessage('user', content)
-  draft.value = ''
-
-  try {
-    const reply = await requestMockReply(content, request.signal)
-    if (activeRequest !== request) return
-    appendMessage('assistant', reply)
-  } catch {
-    if (activeRequest !== request) return
-    error.value =
-      'The simulated reply failed. Your messages are still here. Send a new message to try again.'
-  } finally {
-    // An old request must not reset the pending state of a newer one, even on rejection.
-    if (activeRequest === request) {
-      activeRequest = undefined
-      isPending.value = false
-    }
-  }
-}
-
-function handleEnter(event: KeyboardEvent) {
-  // Some IMEs report the final confirmation key as 229 after compositionend.
-  if (event.shiftKey || event.isComposing || isComposing.value || event.keyCode === 229) return
-  event.preventDefault()
-  if (!event.repeat) void sendMessage()
-}
-
-function cancelPendingReply() {
-  const request = activeRequest
-  activeRequest = undefined
-  request?.abort()
-}
-
-function clearChat() {
-  cancelPendingReply()
-  messages.value = []
-  draft.value = ''
-  error.value = null
-  isPending.value = false
-  isComposing.value = false
-}
-
-onUnmounted(cancelPendingReply)
+// A single invocation owns this page's temporary conversation. Returned refs stay reactive.
+const {
+  draft,
+  selectedModelId,
+  messages,
+  models,
+  hasCatalog,
+  canUseModel,
+  isLoadingModels,
+  isPending,
+  catalogError,
+  error,
+  isOffline,
+  loadModels,
+  sendMessage,
+  clearChat,
+} = useChat()
 </script>
 
 <template>
@@ -97,12 +31,16 @@ onUnmounted(cancelPendingReply)
       <p class="page-description">
         General information about health, skincare, beauty, nutrition, sleep and everyday wellbeing.
       </p>
+      <p class="information-note">For general information only. Not for diagnosis or treatment.</p>
+      <p class="development-note">
+        Development: use synthetic examples only. Do not enter personal health information.
+      </p>
     </header>
 
     <section class="chat-shell" aria-labelledby="conversation-heading">
       <header class="conversation-header">
         <h2 id="conversation-heading" class="conversation-heading">Conversation</h2>
-        <p class="connection-label">Simulated replies · No LLM</p>
+        <p class="connection-label">Single-turn AI chat</p>
         <button
           class="clear-button"
           type="button"
@@ -113,80 +51,68 @@ onUnmounted(cancelPendingReply)
         </button>
       </header>
 
-      <div class="conversation-body">
-        <div v-if="messages.length === 0" class="conversation-empty">
-          <p class="empty-title">No messages yet</p>
-          <p class="empty-description">Try “sleep” or “skincare” to explore a fictional sample.</p>
+      <div class="model-panel">
+        <ModelSelector
+          v-model="selectedModelId"
+          :options="models"
+          :disabled="isPending || !canUseModel"
+        />
+        <div class="catalog-status" role="status" aria-live="polite" aria-atomic="true">
+          <p v-if="isLoadingModels">Loading models…</p>
+          <p v-else-if="catalogError" class="error-text">
+            Could not load models. {{ catalogError.message }}
+          </p>
+          <p v-else-if="!hasCatalog">Load the available models to send a message.</p>
+          <p v-else-if="models.length === 0">
+            No models are configured. Configure a provider on the backend, then refresh.
+          </p>
+          <p v-else>
+            Model changes apply to future messages. Availability is checked when you send.
+          </p>
         </div>
-        <ol
-          v-else
-          class="message-list"
-          aria-label="Messages"
-          aria-live="polite"
-          aria-relevant="additions"
+        <button
+          class="catalog-button"
+          type="button"
+          :disabled="isLoadingModels || isPending"
+          @click="loadModels"
         >
-          <li
-            v-for="message in messages"
-            :key="message.id"
-            class="message"
-            :class="{ 'message-user': message.role === 'user' }"
-          >
-            <p class="message-author">
-              {{ message.role === 'user' ? 'You' : 'Assistant · Simulated' }}
-            </p>
-            <p class="message-content">{{ message.content }}</p>
-            <time class="message-time" :datetime="message.createdAt">
-              {{
-                new Date(message.createdAt).toLocaleTimeString([], {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })
-              }}
-            </time>
-          </li>
-        </ol>
+          {{ catalogError ? 'Retry models' : hasCatalog ? 'Refresh models' : 'Load models' }}
+        </button>
       </div>
+
+      <p class="context-note">
+        Earlier messages are shown here but are not included as context. Each answer uses only your
+        current message.
+      </p>
+      <p v-if="isOffline" class="offline-note" role="status">
+        Your browser reports that you are offline. AI replies need a connection; this hint does not
+        confirm server reachability.
+      </p>
+
+      <MessageList :messages="messages">
+        <template #empty>
+          <p class="empty-title">No messages yet</p>
+          <p class="empty-description">
+            Try a synthetic question, such as “What is a moisturizer?”
+          </p>
+        </template>
+      </MessageList>
 
       <div class="reply-status" role="status" aria-live="polite" aria-atomic="true">
-        <p v-if="isPending">Preparing a simulated reply…</p>
-        <p v-else-if="error" class="error-text">{{ error }}</p>
+        <p v-if="isPending">Waiting for an answer…</p>
+        <p v-else-if="error" class="error-text">
+          {{ error.message }} Your messages are still here. Send a new message to try again.
+        </p>
         <p v-else>Temporary guest chat. Clearing or reloading removes all messages.</p>
       </div>
-
-      <form class="composer" aria-label="Message composer" @submit.prevent="sendMessage">
-        <label class="message-label" for="message">Message</label>
-        <textarea
-          id="message"
-          v-model="draft"
-          name="message"
-          class="message-input"
-          rows="3"
-          placeholder="Write a message…"
-          aria-describedby="composer-hint character-count length-error mock-hint"
-          :aria-invalid="isOverLimit"
-          @keydown.enter="handleEnter"
-          @compositionstart="isComposing = true"
-          @compositionend="isComposing = false"
-        ></textarea>
-        <div class="composer-footer">
-          <div class="composer-help">
-            <p id="composer-hint">Enter to send · Shift+Enter for a new line</p>
-            <p id="character-count" :class="{ 'error-text': isOverLimit }">
-              {{ characterCount }} / {{ MAX_MESSAGE_LENGTH }} characters
-            </p>
-          </div>
-          <button class="send-button" type="submit" :disabled="!canSend">Send</button>
-        </div>
-        <p id="length-error" class="error-text" aria-live="polite">
-          <template v-if="isOverLimit">Message is too long. Use at most 2,000 characters.</template>
-        </p>
-        <p id="mock-hint" class="mock-hint">
-          Demo: send {{ MOCK_ERROR_COMMAND }} to try the recoverable error state.
-        </p>
-      </form>
+      <ChatInput
+        v-model="draft"
+        :pending="isPending"
+        :disabled="!canUseModel"
+        :max-length="MAX_MESSAGE_LENGTH"
+        @submit="sendMessage"
+      />
     </section>
-
-    <p class="information-note">For general information only. Not for diagnosis or treatment.</p>
   </main>
 </template>
 
@@ -246,58 +172,6 @@ onUnmounted(cancelPendingReply)
   font-size: 0.875rem;
 }
 
-.conversation-empty {
-  display: flex;
-  min-height: 18rem;
-  flex-direction: column;
-  justify-content: center;
-  padding: 2rem 1.5rem;
-  text-align: center;
-}
-
-.conversation-body {
-  min-height: 18rem;
-}
-
-.message-list {
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-  margin: 0;
-  padding: 1.5rem;
-  list-style: none;
-}
-
-.message {
-  width: fit-content;
-  max-width: 90%;
-  padding: 0.75rem 1rem;
-  border-radius: 0.75rem;
-  background: #f0f4f2;
-  overflow-wrap: anywhere;
-}
-
-.message-user {
-  align-self: flex-end;
-  background: #e0f0e9;
-}
-
-.message-author {
-  margin: 0;
-  font-size: 0.875rem;
-  font-weight: 600;
-}
-
-.message-content {
-  margin: 0.25rem 0;
-  white-space: pre-wrap;
-}
-
-.message-time {
-  color: #50645e;
-  font-size: 0.75rem;
-}
-
 .reply-status {
   padding: 0 1.5rem 1rem;
   color: #50645e;
@@ -319,98 +193,6 @@ onUnmounted(cancelPendingReply)
   color: #50645e;
 }
 
-.composer {
-  padding: 1.5rem;
-  border-top: 1px solid #e1e9e5;
-}
-
-.message-label {
-  display: block;
-  margin-bottom: 0.5rem;
-  font-weight: 600;
-}
-
-.message-input {
-  display: block;
-  width: 100%;
-  padding: 0.75rem 1rem;
-  border: 1px solid #c7d6ce;
-  border-radius: 0.5rem;
-  resize: vertical;
-}
-
-.message-input[aria-invalid='true'] {
-  border-color: #a12d25;
-}
-
-.message-input::placeholder {
-  color: #5c6d65;
-  opacity: 1;
-}
-
-.composer-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-top: 1rem;
-}
-
-.composer-help,
-.mock-hint {
-  color: #50645e;
-  font-size: 0.875rem;
-}
-
-.composer-help p {
-  margin: 0;
-}
-
-.error-text {
-  color: #a12d25;
-}
-
-#length-error:empty {
-  margin: 0;
-}
-
-.mock-hint {
-  margin: 0.75rem 0 0;
-}
-
-.send-button,
-.clear-button {
-  min-height: 2.75rem;
-  padding: 0.5rem 1.5rem;
-  border: 1px solid #c7d6ce;
-  border-radius: 0.5rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.send-button {
-  color: #fff;
-  background: #176850;
-}
-
-.send-button:hover:not(:disabled) {
-  background: #10533f;
-}
-
-.clear-button {
-  padding-inline: 0.75rem;
-  color: #203b34;
-  background: #fff;
-}
-
-.send-button:disabled,
-.clear-button:disabled {
-  color: #50645e;
-  background: #e3ece7;
-  cursor: not-allowed;
-  opacity: 1;
-}
-
 .information-note {
   margin: 1rem 0 0;
   color: #50645e;
@@ -418,25 +200,54 @@ onUnmounted(cancelPendingReply)
   text-align: center;
 }
 
+.model-panel {
+  padding: 1rem 1.5rem;
+  border-bottom: 1px solid #e1e9e5;
+}
+.catalog-status,
+.context-note,
+.offline-note {
+  color: #50645e;
+  font-size: 0.875rem;
+}
+.context-note,
+.offline-note {
+  margin: 1rem 1.5rem;
+}
+.development-note {
+  padding: 0.75rem;
+  border: 1px solid #c7d6ce;
+  border-radius: 0.5rem;
+  background: #e0f0e9;
+}
+.error-text {
+  color: #a12d25;
+}
+.clear-button,
+.catalog-button {
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #c7d6ce;
+  border-radius: 0.5rem;
+  font-weight: 600;
+  cursor: pointer;
+  color: #203b34;
+  background: #fff;
+}
+.clear-button:disabled,
+.catalog-button:disabled {
+  color: #50645e;
+  background: #e3ece7;
+  cursor: not-allowed;
+}
 @media (max-width: 36rem) {
   .conversation-header,
-  .composer,
-  .message-list {
+  .model-panel {
     padding: 1rem;
   }
-
-  .conversation-empty,
-  .conversation-body {
-    min-height: 14rem;
-  }
-
-  .message {
-    max-width: 100%;
-  }
-
-  .composer-footer {
-    align-items: stretch;
-    flex-direction: column;
+  .context-note,
+  .offline-note {
+    margin-inline: 1rem;
   }
 }
 </style>
