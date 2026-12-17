@@ -2,18 +2,19 @@
 
 ## Status and routing
 
-Phase 3 frontend implements the agreed target below. It uses native Fetch through
+Phase 4 frontend implements the agreed contract below. It uses native Fetch through
 [chat.api.ts](../../src/features/chat/api/chat.api.ts), with no Vue dependency or
 provider SDK. All browser requests use relative `/api` paths on the frontend origin.
 [Vite](../../vite.config.ts) proxies that prefix unchanged to `http://127.0.0.1:3000`
 in development. There is no `VITE_API_BASE_URL`, key, prompt or frontend secret.
 
-The separate local backend source was inspected on 2026-12-07: its controller and
-DTO support `GET /api/chat/models` and optional `modelId` on POST. At inspection,
-its README and API guide still described Phase 2A (Groq only, message-only body).
-This is a backend documentation mismatch; no backend files were changed. The
-frontend follows this agreed Phase 3 contract, including empty catalogs, without
-assuming that every server deployment has upgraded. Live integration is unverified.
+The separate backend's `docs/api/chat.md` Phase 4 handoff was inspected read-only on
+2026-12-15. It documents the same routes, required outcomes, UTF-16 bounds and
+60-second total turn deadline described here; no handoff mismatch was found.
+It reports local implementation with real-model behavior unverified. No backend
+files were edited and no inference calls were made. Deployment compatibility was
+not verified.
+Live frontend/backend/provider integration remains **unverified**.
 
 The development proxy is not included in `dist/`; preview proxying is explicitly
 disabled. Production hosting must serve the SPA and forward `/api/*` to NestJS
@@ -57,41 +58,88 @@ still-present selection; a removed selection becomes the new valid default.
 Loading, failure or an empty catalog prevents submission. A failed refresh leaves
 the last options visible but disabled until a successful manual refresh.
 
-## Message request and answer
+## Message request and outcomes
 
 ```http
 POST /api/chat/message
 Content-Type: application/json
-
-{"message":"What is a moisturizer?","modelId":"gemini-default"}
 ```
+
+Synthetic second-turn request (first turn sends `history: []`):
+
+```json
+{
+  "message": "How often is it typically used?",
+  "modelId": "gemini-default",
+  "history": [
+    { "role": "user", "content": "What is niacinamide?" },
+    { "role": "assistant", "content": "It is a form of vitamin B3 used in skincare." }
+  ]
+}
+```
+
+| Field          | Contract                                                                                                        |
+| -------------- | --------------------------------------------------------------------------------------------------------------- |
+| `message`      | Current trimmed nonblank text, at most 2,000 UTF-16 code units.                                                 |
+| `modelId`      | Selected enabled opaque alias. UI always supplies it; backend permits omission for older clients.               |
+| `history`      | Optional; omitted/empty means single-turn. Only previous complete user/assistant pairs, in chronological order. |
+| History entry  | Exactly `role` and `content`; nonblank content, user ≤2,000 units, assistant ≤8,000 units.                      |
+| History bounds | At most 8 entries / 4 pairs and 24,000 aggregate content units; starts user, ends assistant.                    |
+
+All lengths use JavaScript `string.length`: `"🧴".length === 2`. The UI preserves
+its earlier conservative **raw draft** limit including whitespace, then trims on
+acceptance. Backend current-input validation applies after trimming; history text
+is measured as supplied. The backend handoff corrects its earlier code-point rule
+to UTF-16. The backend's parser limit is 192 KiB before DTO validation.
+
+The API serializer explicitly picks top-level and nested DTO fields. No local ID,
+timestamp, turn status, outcome, model label, budget, settings or instructions are
+sent. The current message is captured separately before appending its pending user
+record, so that record never enters its own history. Repeated text in distinct
+explicit turns is allowed; there is no text-based deduplication.
+
+[Context selection](../learning/conversation-context.md) retains only completed
+`answer` pairs; pending/failed/non-answer turns are omitted whole. It selects the
+newest eligible suffix within both bounds, skipping corrupt pairs without text
+truncation and stopping at the first budget overflow. Older display messages stay
+visible. This is a frontend learning policy, **not** a security guarantee. Backend
+validation is independent and may trim more old pairs for token budgets.
 
 HTTP 200:
 
 ```json
-{ "answer": "Example synthetic answer." }
+{ "answer": "Example synthetic answer.", "outcome": "answer" }
 ```
 
-The client always sends the selected ID even though older clients may omit it.
-It serializes exactly these two fields, capturing both at acceptance. Neither the
-visual message list nor roles, history or system instructions leave through this
-request. Changing models affects future requests only. There is no fallback.
+`answer` must be a nonblank string of at most 8,000 UTF-16 units, checked before
+any normalization. The client preserves its exact whitespace. `outcome` is required:
 
-The raw draft limit remains 2,000 UTF-16 code units including whitespace, as in
-Phase 2; only accepted text is trimmed. The inspected backend counts Unicode code
-points after trimming, so the frontend limit is deliberately more conservative for
-surrogate pairs and boundary whitespace. Empty/whitespace-only input is blocked.
+| Outcome         | UI behavior                                                                  | Included in later context                      |
+| --------------- | ---------------------------------------------------------------------------- | ---------------------------------------------- |
+| `answer`        | Assistant text, “Answer” label                                               | Yes, with matching user text and within bounds |
+| `refusal`       | Assistant text, “Scope guidance” label                                       | No                                             |
+| `clarification` | Assistant text, “Clarification” label; user may need to restate the question | No                                             |
+| `safety`        | Assistant text, emphasized “Safety guidance” label                           | No                                             |
 
-An answer must be a nonblank string; surrounding whitespace is trimmed. Malformed
-JSON, nonobjects, missing/nonstring/empty answers are `invalid_response`. Safe
-refusal text in `answer` is a normal assistant response, not a frontend error.
-All answer text remains plain text, including markup-like content.
+These are all normal responses. The UI does not infer outcome from text, generate
+replacement answers, expose policy internals or claim medical correctness. It
+renders text by interpolation; no Markdown, HTML or generated links.
+
+Missing/unknown/null/wrong-type outcomes and empty/oversized/nonstring answers are
+`invalid_response`. A Phase 3 `{ answer }` response is a **contract mismatch** and
+fails validation; it is never treated as reviewed Phase 4 output. Unexpected extra
+response metadata is discarded, while required fields must still pass validation.
+
+On each explicit Send, included previous exchanges go through NestJS to the selected
+cloud provider, including after a model switch. Switching alone sends no message.
+There is no background transfer, fallback, provider memory or persistent guest chat.
+Frontend clear does not erase provider-side data; retention depends on the provider.
 
 ## Error model
 
 The public boundary rejects with `ChatApiError`, carrying a stable `kind`, a local
 safe `message`, and optional HTTP `status`. No raw exception cause or server body
-is shown or logged. The inspected backend documents a sanitized envelope:
+is shown or logged. The backend handoff documents a sanitized envelope:
 
 ```json
 {
@@ -125,9 +173,11 @@ Auth-expiry handling is outside this unauthenticated phase.
 
 ## Deadlines, cancellation and retry semantics
 
-Catalog calls have a **10-second** deadline; generation has **30 seconds**, longer
-than the inspected backend's default **20-second** generation timeout. If backend
-timeouts are raised, review `GENERATION_TIMEOUT_MS` together with proxy timeouts;
+Catalog calls retain a **10-second** deadline. A turn has **70 seconds**, longer
+than the backend's default **60-second total turn deadline**. The backend may make
+up to three upstream calls; the frontend still makes exactly one HTTP request.
+The previous 30-second frontend timeout covered Phase 3 only. If backend total
+deadlines are raised, review `GENERATION_TIMEOUT_MS` together with proxy timeouts;
 this frontend cannot discover server configuration automatically.
 
 The API creates a controller for each call, links the owner's signal and races
@@ -137,7 +187,7 @@ even with a test transport that ignores abort. `finally` clears the deadline and
 removes the relay listener; caller abort clears its deadline immediately too.
 
 [useChat](../../src/features/chat/composables/useChat.ts) separately guards request
-identity before success, error and pending-state updates. It invalidates handles
+identity before success/error and finally updates. Pending is derived from turn state. It invalidates handles
 before aborting on clear/disposal or catalog supersession. An aborted browser
 request does **not** prove the provider stopped or consumed no quota.
 

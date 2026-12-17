@@ -13,7 +13,8 @@ defineSlots<{ empty?: () => VNode[] }>()
     <div v-if="messages.length === 0" class="conversation-empty">
       <slot name="empty"><p>No messages yet</p></slot>
     </div>
-    <ol class="message-list" aria-label="Messages" aria-live="polite" aria-relevant="additions">
+    <!-- The page announces concise status changes; history is available for normal reading. -->
+    <ol class="message-list" aria-label="Messages">
       <MessageBubble v-for="message in messages" :key="message.id" :message="message" />
     </ol>
   </div>

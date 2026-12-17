@@ -28,7 +28,7 @@ describe('Application shell', () => {
     expect(sendButton.text()).toBe('Send')
     expect(input.attributes('aria-describedby')).toContain('character-count')
     expect(wrapper.get('#character-count').text()).toBe('0 / 2000 characters')
-    expect(wrapper.text()).toContain('Single-turn AI chat')
+    expect(wrapper.text()).toContain('Temporary AI chat')
     expect(wrapper.get('.reply-status').text()).toContain(
       'Clearing or reloading removes all messages.',
     )

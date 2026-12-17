@@ -11,26 +11,83 @@ export interface ModelCatalog {
   readonly defaultModelId: string | null
 }
 
-/** The entire single-turn request. Display history must never be serialized here. */
+/** Backend-owned outcome; non-answer outcomes are successful responses, not HTTP errors. */
+export type ChatOutcome = 'answer' | 'refusal' | 'clarification' | 'safety'
+
+/** Validated server text, preserved verbatim after nonblank/length checks. */
+export interface MessageResponse {
+  readonly answer: string
+  readonly outcome: ChatOutcome
+}
+
+/** Wire context contains only complete user/assistant pairs; never local message metadata. */
+export interface HistoryEntry {
+  readonly role: 'user' | 'assistant'
+  readonly content: string
+}
+
+/** Current input is separate from a snapshot of bounded prior context. */
 export interface MessageRequest {
   readonly message: string
   readonly modelId: string
+  readonly history?: readonly HistoryEntry[]
 }
 
-/** Memory-only display record, deliberately separate from the request DTO. */
-export interface ChatMessage {
+/** Safe error categories shared by transport and turn state. */
+export type ChatErrorKind =
+  | 'invalid_request'
+  | 'rate_limit'
+  | 'provider_failure'
+  | 'unavailable'
+  | 'provider_timeout'
+  | 'http'
+  | 'invalid_response'
+  | 'network'
+  | 'timeout'
+  | 'aborted'
+  | 'unexpected'
+
+/** Local safe message only; no server body, exception cause or provider details. */
+export interface ChatError {
+  readonly kind: ChatErrorKind
+  readonly message: string
+  readonly status?: number
+}
+
+/** A user record owns turn state; completed answer text lives only in its assistant record. */
+export type TurnResult =
+  | { readonly status: 'pending' }
+  | { readonly status: 'completed' }
+  | { readonly status: 'failed'; readonly error: ChatError }
+
+interface MessageBase {
   readonly id: string
-  readonly role: 'user' | 'assistant'
+  readonly turnId: string
   readonly content: string
   readonly createdAt: string
-  readonly modelLabel?: string
+  readonly modelLabel: string
 }
+
+/**
+ * Memory-only flat display list with explicit turn association and role-specific fields.
+ * A completed user record is followed by its assistant; failures never fabricate one.
+ * @see docs/learning/conversation-context.md
+ */
+export type ChatMessage = MessageBase &
+  (
+    | { readonly role: 'user'; readonly modelId: string; readonly result: TurnResult }
+    | { readonly role: 'assistant'; readonly outcome: ChatOutcome }
+  )
 
 /** Vue-independent boundary; callers own cancellation, implementations own deadlines. */
 export interface ChatApi {
   loadModels(signal: AbortSignal): Promise<ModelCatalog>
-  sendMessage(request: MessageRequest, signal: AbortSignal): Promise<string>
+  sendMessage(request: MessageRequest, signal: AbortSignal): Promise<MessageResponse>
 }
 
 /** Raw draft limit in UTF-16 code units, including whitespace (Phase 2 behavior). */
 export const MAX_MESSAGE_LENGTH = 2_000
+/** Phase 4 wire limits, measured with string.length, not tokens or Unicode code points. */
+export const MAX_ANSWER_LENGTH = 8_000
+export const MAX_HISTORY_PAIRS = 4
+export const MAX_HISTORY_LENGTH = 24_000
