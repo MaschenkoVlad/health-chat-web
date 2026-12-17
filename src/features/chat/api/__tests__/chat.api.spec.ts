@@ -27,20 +27,50 @@ describe('Chat REST boundary', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('serializes only message/modelId, validates and trims the answer', async () => {
-    fetchMock.mockResolvedValue(Response.json({ answer: '  Synthetic answer.\n' }))
-    const requestWithExtraDisplayData = { ...message, history: ['must not leave the client'] }
-    expect(await sendMessage(requestWithExtraDisplayData, new AbortController().signal)).toBe(
-      'Synthetic answer.',
+  it('whitelists message/modelId/history and nested fields, preserving validated server text', async () => {
+    const response = { answer: '  Synthetic answer.\n', outcome: 'answer' }
+    fetchMock.mockResolvedValue(Response.json({ ...response, internal: 'not exposed' }))
+    const history = [
+      { role: 'user', content: 'Earlier question', id: 'local', modelLabel: 'Private label' },
+      { role: 'assistant', content: 'Earlier answer', outcome: 'answer', createdAt: 'local' },
+    ] as const
+    const requestWithExtraDisplayData = { ...message, history, id: 'local', settings: {} }
+    expect(await sendMessage(requestWithExtraDisplayData, new AbortController().signal)).toEqual(
+      response,
     )
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/api/chat/message', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(message),
+      body: JSON.stringify({
+        ...message,
+        history: history.map(({ role, content }) => ({ role, content })),
+      }),
       signal: expect.any(AbortSignal),
       cache: 'no-store',
     })
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each([undefined, []])('supports omitted/empty context %#', async (history) => {
+    fetchMock.mockResolvedValue(Response.json({ answer: 'answer', outcome: 'answer' }))
+    await sendMessage({ ...message, history }, new AbortController().signal)
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({ ...message, history }))
+  })
+
+  it.each(['answer', 'refusal', 'clarification', 'safety'])(
+    'accepts outcome %s without inferring it from text',
+    async (outcome) => {
+      const response = { answer: 'Identical synthetic server text.', outcome }
+      fetchMock.mockResolvedValue(Response.json(response))
+      expect(await sendMessage(message, new AbortController().signal)).toEqual(response)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('accepts exactly 8,000 UTF-16 units, including surrogate pairs', async () => {
+    const response = { answer: '🧴'.repeat(4_000), outcome: 'answer' }
+    fetchMock.mockResolvedValue(Response.json(response))
+    expect(await sendMessage(message, new AbortController().signal)).toEqual(response)
   })
 
   it.each([
@@ -70,15 +100,27 @@ describe('Chat REST boundary', () => {
     })
   })
 
-  it.each([null, [], {}, { answer: '' }, { answer: ' \n' }, { answer: 5 }])(
-    'rejects invalid answer %#',
-    async (body) => {
-      fetchMock.mockResolvedValue(Response.json(body))
-      await expect(sendMessage(message, new AbortController().signal)).rejects.toMatchObject({
-        kind: 'invalid_response',
-      })
-    },
-  )
+  it.each([
+    null,
+    [],
+    {},
+    { answer: '', outcome: 'answer' },
+    { answer: ' \n', outcome: 'answer' },
+    { answer: 5, outcome: 'answer' },
+    { answer: null, outcome: 'answer' },
+    { answer: 'x'.repeat(8_001), outcome: 'answer' },
+    { answer: '🧴'.repeat(4_001), outcome: 'safety' },
+    { answer: 'Phase 3 response' },
+    ...[null, false, 1, {}, [], 'unknown', 'ANSWER'].map((outcome) => ({
+      answer: 'text',
+      outcome,
+    })),
+  ])('rejects invalid answer %#', async (body) => {
+    fetchMock.mockResolvedValue(Response.json(body))
+    await expect(sendMessage(message, new AbortController().signal)).rejects.toMatchObject({
+      kind: 'invalid_response',
+    })
+  })
 
   it.each([
     [400, 'invalid_request'],

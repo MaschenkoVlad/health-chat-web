@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useTemplateRef } from 'vue'
 import ChatInput from '@/features/chat/components/ChatInput.vue'
 import MessageList from '@/features/chat/components/MessageList.vue'
 import ModelSelector from '@/features/chat/components/ModelSelector.vue'
@@ -13,6 +14,9 @@ const {
   models,
   hasCatalog,
   canUseModel,
+  canClear,
+  isEmpty,
+  contextPairCount,
   isLoadingModels,
   isPending,
   catalogError,
@@ -22,6 +26,12 @@ const {
   sendMessage,
   clearChat,
 } = useChat()
+
+const composer = useTemplateRef<InstanceType<typeof ChatInput>>('composer')
+function clearConversation() {
+  clearChat()
+  composer.value?.focus()
+}
 </script>
 
 <template>
@@ -40,14 +50,9 @@ const {
     <section class="chat-shell" aria-labelledby="conversation-heading">
       <header class="conversation-header">
         <h2 id="conversation-heading" class="conversation-heading">Conversation</h2>
-        <p class="connection-label">Single-turn AI chat</p>
-        <button
-          class="clear-button"
-          type="button"
-          :disabled="messages.length === 0 && draft.length === 0"
-          @click="clearChat"
-        >
-          Clear chat
+        <p class="connection-label">Temporary AI chat</p>
+        <button class="clear-button" type="button" :disabled="!canClear" @click="clearConversation">
+          Clear conversation
         </button>
       </header>
 
@@ -81,8 +86,18 @@ const {
       </div>
 
       <p class="context-note">
-        Earlier messages are shown here but are not included as context. Each answer uses only your
-        current message.
+        Uses up to 4 recent successful exchanges; older messages may not be included.
+        {{ contextPairCount }} exchange(s) available for the next send; the server may include
+        fewer.
+      </p>
+      <p class="context-note">
+        On Send, included previous exchanges are sent to the selected cloud provider, including
+        after switching models. Switching alone sends nothing. Refusals, clarifications, safety
+        guidance and failed turns are excluded; after a clarification, restate your question.
+      </p>
+      <p class="context-note">
+        Guest conversation is not saved by this app. Clear removes it locally and stops waiting;
+        provider processing may continue.
       </p>
       <p v-if="isOffline" class="offline-note" role="status">
         Your browser reports that you are offline. AI replies need a connection; this hint does not
@@ -99,13 +114,15 @@ const {
       </MessageList>
 
       <div class="reply-status" role="status" aria-live="polite" aria-atomic="true">
-        <p v-if="isPending">Waiting for an answer…</p>
+        <p v-if="isPending">Waiting for a response…</p>
         <p v-else-if="error" class="error-text">
-          {{ error.message }} Your messages are still here. Send a new message to try again.
+          Response failed. Review the error beside your message; you can send a new message.
         </p>
+        <p v-else-if="!isEmpty">Response received.</p>
         <p v-else>Temporary guest chat. Clearing or reloading removes all messages.</p>
       </div>
       <ChatInput
+        ref="composer"
         v-model="draft"
         :pending="isPending"
         :disabled="!canUseModel"

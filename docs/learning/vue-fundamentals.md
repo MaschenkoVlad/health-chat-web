@@ -2,7 +2,7 @@
 
 ## Learning objective
 
-Trace this Vue 3.5.46 application's startup and reactive REST chat, distinguish component setup from rendering, and explain what Vite and TypeScript each check. Phase 1 established the shell; Phase 2 introduced refs, computed values, input binding, list rendering and asynchronous cleanup. Phase 3 preserves those fundamentals while moving state to a composable and UI contracts to components. The [communication guide](vue-component-communication.md) and [composable guide](vue-composables.md) extend this material. Examples of `reactive`, watchers, `v-show` and Options API below are documentation-only.
+Trace this Vue 3.5.46 application's startup and reactive REST chat, distinguish component setup from rendering, and explain what Vite and TypeScript each check. Phase 1 established the shell; Phase 2 introduced refs, computed values, input binding, list rendering and asynchronous cleanup. Phase 3 preserves those fundamentals while moving state to a composable and UI contracts to components. Phase 4 adds derived bounded context and per-turn outcomes. The [communication guide](vue-component-communication.md) and [composable guide](vue-composables.md) extend this material. Examples of `reactive`, watchers, `v-show` and Options API below are documentation-only.
 
 ## From the browser document to the page
 
@@ -36,7 +36,8 @@ The textarea has a label, keyboard hint, count and length validation. Send is a 
 
 ## Refs, dependency tracking and rendering
 
-In [useChat](../../src/features/chat/composables/useChat.ts), `draft`, `messages`, `isPending` and `error` are per-invocation refs; [ChatInput](../../src/features/chat/components/ChatInput.vue) owns the local `isComposing` ref. Script reads/writes use `.value`; top-level template bindings unwrap automatically. `ref` can hold primitives or reassignable objects. An object/array inside a normal ref becomes deeply reactive: `messages.value.push(...)` is tracked, and `messages.value = []` replaces the list on clear.
+In [useChat](../../src/features/chat/composables/useChat.ts), `draft` and `messages` are per-invocation refs; `isPending` and the latest `error`
+are computed from turn state; [ChatInput](../../src/features/chat/components/ChatInput.vue) owns the local `isComposing` ref. Script reads/writes use `.value`; top-level template bindings unwrap automatically. `ref` can hold primitives or reassignable objects. An object/array inside a normal ref becomes deeply reactive: `messages.value.push(...)` is tracked, and `messages.value = []` replaces the list on clear.
 
 Unwrapping is not universal: a ref stored inside a plain nested object is not a top-level template binding, and refs stored as reactive array/Map entries still require `.value`. Our message records contain plain field values, so neither caveat applies to `message.content`. Destructuring `const { value } = draft` would also capture a string snapshot instead of retaining the ref.
 
@@ -69,16 +70,16 @@ In React, this inexpensive boolean would normally be calculated directly during 
 
 ## Directives in the actual chat
 
-| Syntax                                                 | Purpose in the chat                                                            | React comparison                                                                         |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
-| `v-model="draft"`                                      | Synchronizes textarea value and input; retains raw whitespace until accepted.  | Comparable to wiring `value` and `onChange`, with Vue handling the native input binding. |
-| `v-if`                                                 | Shows the empty slot only when no messages exist; the live list stays mounted. | Conditional JSX mounting.                                                                |
-| `v-if` / `v-else-if` / `v-else`                        | Selects pending, error or temporary-chat notice in the page.                   | A conditional expression selecting one branch.                                           |
-| `v-for="message in messages"` + `:key="message.id"`    | Renders records with stable identity.                                          | `messages.map(...)` with a stable React key.                                             |
-| `:disabled`, `:aria-invalid`, `:datetime`              | Binds properties/attributes to expressions.                                    | Dynamic JSX prop expressions.                                                            |
-| `:class="{ 'message-user': message.role === 'user' }"` | Applies the user bubble style conditionally.                                   | A conditional `className` expression.                                                    |
-| `@submit.prevent="submit"`                             | Handles form submission and prevents navigation.                               | `onSubmit` with `event.preventDefault()`.                                                |
-| `@click`, `@keydown.enter`                             | Clears chat or filters Enter key events.                                       | Native click/key handlers with explicit checks.                                          |
+| Syntax                                                 | Purpose in the chat                                                           | React comparison                                                                         |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `v-model="draft"`                                      | Synchronizes textarea value and input; retains raw whitespace until accepted. | Comparable to wiring `value` and `onChange`, with Vue handling the native input binding. |
+| `v-if`                                                 | Shows the empty slot only when no messages exist; the list stays mounted.     | Conditional JSX mounting.                                                                |
+| `v-if` / `v-else-if` / `v-else`                        | Selects pending, error or temporary-chat notice in the page.                  | A conditional expression selecting one branch.                                           |
+| `v-for="message in messages"` + `:key="message.id"`    | Renders records with stable identity.                                         | `messages.map(...)` with a stable React key.                                             |
+| `:disabled`, `:aria-invalid`, `:datetime`              | Binds properties/attributes to expressions.                                   | Dynamic JSX prop expressions.                                                            |
+| `:class="{ 'message-user': message.role === 'user' }"` | Applies the user bubble style conditionally.                                  | A conditional `className` expression.                                                    |
+| `@submit.prevent="submit"`                             | Handles form submission and prevents navigation.                              | `onSubmit` with `event.preventDefault()`.                                                |
+| `@click`, `@keydown.enter`                             | Clears chat or filters Enter key events.                                      | Native click/key handlers with explicit checks.                                          |
 
 `:` abbreviates `v-bind`; `@` abbreviates `v-on`. The Enter handler applies `preventDefault` only after checking Shift and IME, so it does not break newline insertion or candidate confirmation. `v-model` itself defers updates during composition; the explicit guard also protects the form from submitting older committed text. See [forms](https://vuejs.org/guide/essentials/forms.html) and [event modifiers](https://vuejs.org/guide/essentials/event-handling.html#event-modifiers).
 
@@ -88,8 +89,8 @@ Keys belong to message identities, not positions or freshly generated values in 
 
 Read `sendMessage`, `cancelRequests` and `clearChat` in
 [useChat](../../src/features/chat/composables/useChat.ts) alongside the
-[API module](../../src/features/chat/api/chat.api.ts). Acceptance sets pending and
-appends the user message before the first await. Even two events before a DOM patch
+[API module](../../src/features/chat/api/chat.api.ts). Acceptance snapshots prior context and
+appends a pending user message before the first await. Pending is derived from that turn. Even two events before a DOM patch
 see the updated guard. The API owns deadlines; the composable owns cancellation
 and request identity. Phase 2's mock is now a test fixture only.
 
@@ -158,7 +159,7 @@ watchEffect((onCleanup) => {
 
 The callbacks register cleanup before returning, so a superseded timer cannot log stale state and unmount restores the title. Watchers created synchronously in setup stop automatically with the component. The callback `onCleanup` API works in Vue 3.5; the newer `onWatcherCleanup` alternative requires synchronous registration before any `await`. No deep watcher is needed. See [watchers and cleanup](https://vuejs.org/guide/essentials/watchers.html).
 
-`v-if` mounts/destroys its branch and can skip initial work. `v-show` always renders it and toggles `display`; child state/effects remain mounted while hidden. It suits frequent visibility toggles when keeping the subtree is intentional. Our chat uses `v-if` for current status and the empty slot; the message live region itself remains mounted. See [conditional rendering](https://vuejs.org/guide/essentials/conditional.html).
+`v-if` mounts/destroys its branch and can skip initial work. `v-show` always renders it and toggles `display`; child state/effects remain mounted while hidden. It suits frequent visibility toggles when keeping the subtree is intentional. Our chat uses `v-if` for current status and the empty slot; the message list itself remains mounted; a separate status region announces concise changes. See [conditional rendering](https://vuejs.org/guide/essentials/conditional.html).
 
 ## Documentation-only: a small Options API comparison
 

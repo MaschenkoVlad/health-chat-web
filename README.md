@@ -2,12 +2,21 @@
 
 An educational Vue frontend for general health, skincare, beauty, nutrition, sleep and wellbeing information. The backend is a separate NestJS repository.
 
-## Current scope: Phase 3
+## Current scope: Phase 4
 
 The application provides one temporary guest chat using the real NestJS REST API.
-It loads configured Gemini/Groq aliases from the backend catalog and sends only the
-current trimmed message plus selected alias. Earlier visible messages are **not**
-included as context. All dialogue remains in memory; clear/reload removes it.
+It loads configured Gemini/Groq aliases from the backend catalog. Each explicit
+send includes the current trimmed message, selected alias and up to four recent
+complete `answer` pairs (at most 24,000 UTF-16 content units). Older dialogue stays
+visible. Failed/pending/refusal/clarification/safety turns are excluded whole from
+future context; after a clarification, restate the question.
+
+All four server outcomes render as plain assistant text with a label. Failures stay
+beside the original user message. Guest dialogue remains in memory; clear/reload
+removes it. On Send, included previous exchanges go to the selected cloud provider,
+including after switching models; selecting alone sends no dialogue. Clear aborts
+browser waiting and invalidates late results, but cannot guarantee stopped provider
+processing or deletion of information already sent.
 
 Send with the button or Enter; Shift+Enter inserts a newline, and IME confirmation
 does not submit. The raw draft limit is 2,000 UTF-16 code units including whitespace.
@@ -51,7 +60,7 @@ cp -n .env.example .env
 npm run start:dev
 ```
 
-Before starting, fill the backend's local `.env` according to its Phase 3 instructions
+Before starting, fill the backend's local `.env` according to its Phase 4 instructions
 with an enabled provider and valid server-side configuration. Keep keys there, never
 in this frontend or a `VITE_*` variable. If `.env` already exists, preserve it. The
 frontend needs no env file. Do not submit real personal health data for development.
@@ -66,11 +75,14 @@ Production hosting must provide a same-origin `/api` reverse proxy to NestJS.
 `dist/` contains no proxy server. `npm run preview` has API proxying disabled and is
 only for local bundle inspection unless an external proxy is provided.
 
-Backend source inspected on 2026-12-07 supports the Phase 3 catalog and `modelId`,
-but its README/API guide still described Phase 2A at inspection. See the
-[agreed API contract and mismatch note](docs/api/chat.md). Live integration has
-**not** been tested; no real provider calls were authorized or made. A missing or
-incompatible server shows catalog failure and manual retry, not mock answers.
+The separate backend's Phase 4 API handoff was inspected read-only on 2026-12-15
+and matches the [frontend contract](docs/api/chat.md): required `{ answer, outcome }`,
+bounded history and UTF-16 limits. Turn requests use a 70-second client deadline
+for the backend's default 60-second total deadline; the catalog keeps 10 seconds.
+A Phase 3 `{ answer }` response is rejected as a contract mismatch.
+Live integration has **not** been tested; no provider calls were authorized or made.
+Missing/incompatible servers show safe errors, not mock runtime answers. See the
+[manual smoke procedure](docs/features/chat.md#manual-smoke-test-requires-separate-authorization-for-inference).
 
 ## Commands
 
@@ -103,7 +115,9 @@ The [shell smoke test](src/app/__tests__/App.spec.ts) mounts the real component 
 [composable tests](src/features/chat/composables/__tests__/useChat.spec.ts) and
 [API tests](src/features/chat/api/__tests__/chat.api.spec.ts) cover the catalog,
 models/events/slots, input/IME, optimistic messages, failures, exact request payloads,
-response validation, deadlines, cancellation and stale results. Mock fixture tests
+response validation, deadlines, cancellation and stale results.
+[Context tests](src/features/chat/__tests__/conversation-context.spec.ts) cover whole-pair
+eligibility, chronological suffix selection, exact Unicode bounds and no mutation. Mock fixture tests
 remain. Tests use fake Fetch/API responses, never real providers. jsdom does not
 verify visual layout, actual OS IME or screen-reader behavior.
 
@@ -121,6 +135,15 @@ and reload reset. Layout checks at 1280, 390 and 320 CSS pixels found no horizon
 overflow; desktop and 320-pixel screenshots were inspected. No runtime exceptions or
 external requests occurred. No browser dependency was added. Actual OS IME and a
 screen-reader session were not tested; live backend/provider verification is pending.
+
+Phase 4 frontend verification (2026-12-15): all **131 tests** in seven files,
+type checking, ESLint, formatting and production build passed on Node 26.13.1 /
+npm 11.20.0. The diff passed whitespace checks and all 117 local documentation
+link targets were checked. Deterministic fixtures cover bounded context, all outcomes,
+request snapshots, provider switching, timeout and late completions after clear/unmount.
+No real backend/provider calls or paid calls were made. Browser layout, actual OS IME
+and screen-reader behavior were not rechecked for Phase 4; live integration remains
+unverified. The backend handoff matches the implemented contract. Phase 5 was not started.
 
 Formatting deliberately excludes contributor-owned `AGENTS.md` files and [documentation guidelines](docs/agent/documentation-guidelines.md) so routine formatting preserves their contents.
 
@@ -162,5 +185,7 @@ On macOS, npm 11.20 may report that the optional `fsevents` installation script 
 - [Vue fundamentals for a React developer](docs/learning/vue-fundamentals.md)
 - [Vue component communication](docs/learning/vue-component-communication.md)
 - [Vue composables and async ownership](docs/learning/vue-composables.md)
+- [Vue reactivity, watchers and request snapshots](docs/learning/vue-reactivity.md)
+- [Conversation context and guardrail outcomes](docs/learning/conversation-context.md)
 
-The next learning step is to reproduce `v-model` with explicit props/emits and customize the named empty slot (exercises in the component guide). Streaming is a separate future task with its own agreed contract; accounts, persistence and PWA support remain later phases.
+The next learning step is to trace bounded context, then add a computed context-length display (exercise in the reactivity guide). Streaming is a separate future task with its own agreed contract; accounts, persistence and PWA support remain later phases.

@@ -1,6 +1,27 @@
 import { vi } from 'vitest'
 import { requestMockReply } from '../mocks/mock-reply'
-import type { ModelCatalog } from '../types'
+import type { ChatMessage, ChatOutcome, ModelCatalog } from '../types'
+
+/** Complete display pair with stable association; optional content exercises wire limits. */
+export function completedPair(
+  id: string,
+  outcome: ChatOutcome = 'answer',
+  userText = `Question ${id}`,
+  answer = `Answer ${id}`,
+): [ChatMessage, ChatMessage] {
+  const metadata = { turnId: id, createdAt: '2026-01-01T12:00:00Z', modelLabel: 'Test model' }
+  return [
+    {
+      ...metadata,
+      id,
+      role: 'user',
+      modelId: 'opaque-groq',
+      content: userText,
+      result: { status: 'completed' },
+    },
+    { ...metadata, id: `${id}-answer`, role: 'assistant', content: answer, outcome },
+  ]
+}
 
 /** Synthetic catalog aliases/labels deliberately differ from runtime assumptions. */
 export const catalog: ModelCatalog = {
@@ -28,7 +49,7 @@ export function createMockFetch() {
       throw new Error('Invalid test request')
     }
     const answer = await requestMockReply(body.message, init.signal)
-    return Response.json({ answer })
+    return Response.json({ answer, outcome: 'answer' })
   })
 }
 

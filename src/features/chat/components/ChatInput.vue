@@ -33,6 +33,12 @@ function handleEnter(event: KeyboardEvent) {
   if (!event.repeat) submit()
 }
 
+/** Return focus after the explicit Clear action; async responses never call this. */
+function focus() {
+  input.value?.focus()
+}
+defineExpose({ focus })
+
 onMounted(() => {
   // Focus once only, and do not override focus already placed elsewhere by the user.
   if (document.activeElement === document.body) input.value?.focus()

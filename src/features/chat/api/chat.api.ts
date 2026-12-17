@@ -1,21 +1,17 @@
-import type { ChatApi, ChatModel, MessageRequest, ModelCatalog } from '../types'
+import {
+  MAX_ANSWER_LENGTH,
+  type ChatApi,
+  type ChatErrorKind,
+  type ChatModel,
+  type ChatOutcome,
+  type MessageRequest,
+  type MessageResponse,
+  type ModelCatalog,
+} from '../types'
 
 export const CATALOG_TIMEOUT_MS = 10_000
-// Longer than the backend's default 20-second provider deadline.
-export const GENERATION_TIMEOUT_MS = 30_000
-
-export type ChatErrorKind =
-  | 'invalid_request'
-  | 'rate_limit'
-  | 'provider_failure'
-  | 'unavailable'
-  | 'provider_timeout'
-  | 'http'
-  | 'invalid_response'
-  | 'network'
-  | 'timeout'
-  | 'aborted'
-  | 'unexpected'
+// Longer than Phase 4's total 60-second backend turn deadline, not one provider stage.
+export const GENERATION_TIMEOUT_MS = 70_000
 
 const errorMessages: Record<ChatErrorKind, string> = {
   invalid_request: 'The request was rejected. Check your message and refresh the model list.',
@@ -73,12 +69,17 @@ function isNonemptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
+function isOutcome(value: unknown): value is ChatOutcome {
+  return ['answer', 'refusal', 'clarification', 'safety'].includes(value as string)
+}
+
 function isModel(value: unknown): value is ChatModel {
+  const { id, label, provider } = value as Record<string, unknown>
   return (
     isRecord(value) &&
-    isNonemptyString(value.id) &&
-    isNonemptyString(value.label) &&
-    (value.provider === 'groq' || value.provider === 'gemini')
+    isNonemptyString(id) &&
+    isNonemptyString(label) &&
+    ['groq', 'gemini'].includes(provider as string)
   )
 }
 
@@ -155,20 +156,39 @@ export async function loadModels(signal: AbortSignal): Promise<ModelCatalog> {
   return body
 }
 
-/** Send exactly one message and alias to NestJS. No retry, fallback or history transfer. */
-export async function sendMessage(request: MessageRequest, signal: AbortSignal): Promise<string> {
+/**
+ * Sends one explicit request with bounded context. Whitelists DTO fields at both levels.
+ * Rejects Phase 3 responses missing outcome; never infers it from text or retries a turn.
+ * @throws ChatApiError for HTTP, malformed response, transport, deadline or cancellation failures.
+ * @see docs/api/chat.md
+ */
+export async function sendMessage(
+  request: MessageRequest,
+  signal: AbortSignal,
+): Promise<MessageResponse> {
   const body = await requestJson(
     '/api/chat/message',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: request.message, modelId: request.modelId }),
+      body: JSON.stringify({
+        message: request.message,
+        modelId: request.modelId,
+        history: request.history?.map(({ role, content }) => ({ role, content })),
+      }),
     },
     signal,
     GENERATION_TIMEOUT_MS,
   )
-  if (!isRecord(body) || !isNonemptyString(body.answer)) throw new ChatApiError('invalid_response')
-  return body.answer.trim()
+  if (
+    !isRecord(body) ||
+    !isNonemptyString(body.answer) ||
+    body.answer.length > MAX_ANSWER_LENGTH ||
+    !isOutcome(body.outcome)
+  ) {
+    throw new ChatApiError('invalid_response')
+  }
+  return { answer: body.answer, outcome: body.outcome }
 }
 
 /** Default runtime transport; the mock reply module is a test fixture only. */

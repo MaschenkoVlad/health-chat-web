@@ -2,7 +2,7 @@
 
 ## Learning objective
 
-Follow data through the actual Phase 3 tree, distinguish input data from events and
+Follow data through the actual Phase 4 tree (preserving Phase 3 component boundaries), distinguish input data from events and
 rendered content, and reproduce a component model without the macro. The installed
 Vue version is **3.5.46**. No additional runtime framework is involved.
 
@@ -182,9 +182,10 @@ state and then needs the updated element. Initial mount focus already has the DO
 so no extra tick is necessary here. Auto-scroll is deliberately absent.
 
 A `<script setup>` child is private to parent component refs unless it uses
-`defineExpose`, such as `defineExpose({ focus })`. The page needs no imperative
-input method: local mount behavior is sufficient, so no expose contract was added.
-This differs from passing state through props; imperative access should be narrow.
+`defineExpose`, such as `defineExpose({ focus })`. Phase 4 uses exactly this narrow `focus()` contract after the explicit Clear action.
+The page holds a typed `useTemplateRef<InstanceType<typeof ChatInput>>`; answers and
+errors never call it. The textarea stays mounted, so no extra DOM flush is required.
+This differs from passing state through props; imperative access remains narrow.
 
 ## APIs intentionally left in documentation
 

@@ -19,7 +19,57 @@ afterEach(() => {
 })
 
 describe('Guest REST chat', () => {
-  it('loads the catalog before enabling send and forwards only current trimmed text and alias', async () => {
+  it.each([
+    ['answer', 'Answer', 1],
+    ['refusal', 'Scope guidance', 0],
+    ['clarification', 'Clarification', 0],
+    ['safety', 'Safety guidance', 0],
+  ] as const)(
+    'renders %s as server text with a neutral label and correct context count',
+    async (outcome, label, count) => {
+      const wrapper = mount(ChatPage)
+      await flushPromises()
+      const answer = '<img src=x onerror="alert(1)">\n[example](javascript:alert(1))'
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({ answer, outcome }))
+      await wrapper.get('textarea').setValue('Synthetic question')
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(wrapper.get('.outcome-label').text()).toBe(label)
+      expect(wrapper.findAll('.message-content')[1]?.element.textContent).toBe(answer)
+      expect(wrapper.find('.turn-error').exists()).toBe(false)
+      expect(wrapper.find('img').exists()).toBe(false)
+      expect(wrapper.find('a').exists()).toBe(false)
+      expect(wrapper.get('.message-list').attributes('aria-live')).toBeUndefined()
+      expect(wrapper.get('.reply-status').text()).toBe('Response received.')
+      expect(wrapper.text()).toContain(`${count} exchange(s) available for the next send`)
+      expect(wrapper.text()).toContain('selected cloud provider')
+      expect(wrapper.text()).toContain('Switching alone sends nothing')
+      expect(wrapper.text()).toContain('restate your question')
+    },
+  )
+
+  it('clears context, error and draft, retains the model, and returns focus to the composer', async () => {
+    const wrapper = mount(ChatPage, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.get<HTMLButtonElement>('.clear-button').element.disabled).toBe(true)
+    await wrapper.get('select').setValue('opaque-gemini')
+    await wrapper.get('textarea').setValue('Synthetic question')
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.get('select').element.disabled).toBe(true)
+    await vi.advanceTimersByTimeAsync(mockReply.MOCK_REPLY_DELAY_MS)
+    expect(wrapper.text()).toContain('1 exchange(s) available')
+    await wrapper.get('textarea').setValue('Unsent draft')
+    wrapper.get<HTMLButtonElement>('.clear-button').element.focus()
+    await wrapper.get('.clear-button').trigger('click')
+    expect(document.activeElement).toBe(wrapper.get('textarea').element)
+    expect(wrapper.get('textarea').element.value).toBe('')
+    expect(wrapper.get('select').element.value).toBe('opaque-gemini')
+    expect(wrapper.findAll('.message')).toHaveLength(0)
+    expect(wrapper.text()).toContain('0 exchange(s) available')
+    expect(wrapper.get<HTMLButtonElement>('.clear-button').element.disabled).toBe(true)
+  })
+
+  it('loads the catalog before enabling send and forwards captured text, alias and prior answer pairs', async () => {
     const response = deferred<Response>()
     const fetchMock = vi.mocked(fetch)
     fetchMock.mockReturnValueOnce(response.promise)
@@ -33,24 +83,31 @@ describe('Guest REST chat', () => {
     await flushPromises()
     expect(wrapper.get('select').element.value).toBe('opaque-groq')
     await wrapper.get('select').setValue('opaque-gemini')
-    fetchMock.mockResolvedValueOnce(Response.json({ answer: 'A safe refusal is also an answer.' }))
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ answer: 'Synthetic answer.', outcome: 'answer' }),
+    )
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(fetchMock.mock.calls[1]?.[1]?.body).toBe(
       JSON.stringify({
         message: 'synthetic question',
         modelId: 'opaque-gemini',
+        history: [],
       }),
     )
     expect(wrapper.findAll('.message-author')[1]?.text()).toBe('Assistant · Gemini test label')
-    expect(wrapper.text()).toContain('A safe refusal is also an answer.')
-    expect(wrapper.text()).toContain('not included as context')
+    expect(wrapper.text()).toContain('Synthetic answer.')
+    expect(wrapper.text()).toContain('Uses up to 4 recent successful exchanges')
     await wrapper.get('textarea').setValue('next synthetic question')
     await wrapper.get('form').trigger('submit')
     expect(fetchMock.mock.calls[2]?.[1]?.body).toBe(
       JSON.stringify({
         message: 'next synthetic question',
         modelId: 'opaque-gemini',
+        history: [
+          { role: 'user', content: 'synthetic question' },
+          { role: 'assistant', content: 'Synthetic answer.' },
+        ],
       }),
     )
   })
@@ -117,7 +174,7 @@ describe('Guest REST chat', () => {
     await wrapper.get('textarea').setValue('synthetic example')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(wrapper.get('.reply-status').text()).toContain('rate or quota limit')
+    expect(wrapper.get('.turn-error').text()).toContain('rate or quota limit')
     expect(wrapper.text()).not.toContain('hidden upstream details')
     expect(wrapper.get('select').element.value).toBe('opaque-gemini')
     expect(wrapper.findAll('li')).toHaveLength(1)
@@ -179,7 +236,7 @@ describe('Guest REST chat', () => {
     expect(wrapper.findAll('.message-content').map((message) => message.text())).toEqual(['sleep'])
     expect(wrapper.get('textarea').element.value).toBe('')
     expect(wrapper.get('time').attributes('datetime')).toBe('2026-01-01T12:00:00.000Z')
-    expect(wrapper.get('.reply-status').text()).toBe('Waiting for an answer…')
+    expect(wrapper.get('.reply-status').text()).toBe('Waiting for a response…')
 
     await vi.advanceTimersByTimeAsync(mockReply.MOCK_REPLY_DELAY_MS - 1)
     expect(wrapper.findAll('li')).toHaveLength(1)
@@ -277,7 +334,7 @@ describe('Guest REST chat', () => {
     await wrapper.get('form').trigger('submit')
     await vi.advanceTimersByTimeAsync(mockReply.MOCK_REPLY_DELAY_MS)
 
-    expect(wrapper.get('.reply-status').text()).toContain('An unexpected error prevented')
+    expect(wrapper.get('.turn-error').text()).toContain('An unexpected error prevented')
     expect(wrapper.findAll('li')).toHaveLength(3)
     expect(wrapper.findAll('.message-content')[0]?.text()).toBe('sleep')
     expect(vi.getTimerCount()).toBe(0)
@@ -287,7 +344,7 @@ describe('Guest REST chat', () => {
     await wrapper.get('textarea').setValue('skincare')
     expect(wrapper.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(false)
     await wrapper.get('form').trigger('submit')
-    expect(wrapper.get('.reply-status').text()).toBe('Waiting for an answer…')
+    expect(wrapper.get('.reply-status').text()).toBe('Waiting for a response…')
     await vi.advanceTimersByTimeAsync(mockReply.MOCK_REPLY_DELAY_MS)
     expect(wrapper.findAll('li')).toHaveLength(5)
     expect(wrapper.findAll('.message-content')[4]?.text()).toContain('Demo skincare entry')
@@ -364,7 +421,7 @@ describe('Guest REST chat', () => {
       expect(wrapper.findAll('.message-content').map((message) => message.text())).toEqual([
         'sleep',
       ])
-      expect(wrapper.get('.reply-status').text()).toBe('Waiting for an answer…')
+      expect(wrapper.get('.reply-status').text()).toBe('Waiting for a response…')
       await vi.advanceTimersByTimeAsync(mockReply.MOCK_REPLY_DELAY_MS)
       expect(wrapper.findAll('li')).toHaveLength(2)
     },

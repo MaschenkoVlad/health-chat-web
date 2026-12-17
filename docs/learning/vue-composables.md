@@ -22,13 +22,13 @@ and the learning model easier to inspect.
 
 ## Returned values and ownership
 
-| Value                                                                            | Form and permitted changes                                    |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `draft`, `selectedModelId`                                                       | Writable refs connected to child `v-model`.                   |
-| `messages`, `isPending`, `isLoadingModels`, `error`, `catalogError`, `isOffline` | Read-only views; actions/lifecycle own updates.               |
-| `models`, `hasCatalog`, `canUseModel`, `canSend`                                 | Computed values; no second writable copy.                     |
-| `sendMessage`, `loadModels`, `clearChat`                                         | Actions operating on the current refs.                        |
-| Request handles, disposed flag                                                   | Ordinary closure variables used for ownership, not rendering. |
+| Value                                                                                                                        | Form and permitted changes                                    |
+| ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `draft`, `selectedModelId`                                                                                                   | Writable refs connected to child `v-model`.                   |
+| `messages`, `isLoadingModels`, `catalogError`, `isOffline`                                                                   | Read-only views; actions/lifecycle own updates.               |
+| `models`, `hasCatalog`, `canUseModel`, `canSend`, `isPending`, `error`, `isEmpty`, `canClear`, `context`, `contextPairCount` | Computed values; no second writable copy.                     |
+| `sendMessage`, `loadModels`, `clearChat`                                                                                     | Actions operating on the current refs.                        |
+| Request handles, disposed flag                                                                                               | Ordinary closure variables used for ownership, not rendering. |
 
 The page destructures the returned plain object. This retains each ref object, so
 it stays reactive. Destructuring `draft.value` would instead copy the current
@@ -51,12 +51,12 @@ mount
 
 ChatInput submit
   → ChatPage handler → useChat.sendMessage
-  → capture current trimmed text + selected alias/label
-  → pending = true; append user record; clear accepted draft
+  → capture trimmed text + selected alias/label + bounded prior context snapshot
+  → append pending user record; clear accepted draft
   → chat.api POST /api/chat/message
   → development proxy / production reverse proxy → NestJS → selected provider
-  → NestJS answer → response guard → request-identity guard
-  → append assistant record → Vue patches MessageList
+  → NestJS answer/outcome → response guard → request-identity guard
+  → complete user turn; append associated assistant record → Vue patches MessageList
 ```
 
 `onMounted` loads metadata and installs online/offline listeners. It does not infer
@@ -80,24 +80,29 @@ default replaces it. A malformed response never silently selects the first entry
 
 Generation acceptance is synchronous before the first await, so a second submit
 cannot slip through while Vue is waiting to patch disabled controls. The captured
-request has only `message` and `modelId`; the display array is never serialized.
+request has only `message`, `modelId` and metadata-free `history` pairs; the display
+array is never serialized directly. Context is computed from completed `answer`
+pairs and copied before adding the pending turn. Later draft edits and computed
+updates cannot change the captured request.
 The assistant's label is also captured, rather than read from a later selection.
 
 Success, catch and finally all compare the operation's controller with the active
 handle. Clear/disposal sets that handle to undefined **before** aborting. Aborting
 alone is insufficient: a continuation may already be queued, or a fake transport
 may ignore the signal. Identity guards prevent late text/errors and prevent an old
-finally block from clearing a newer operation's pending flag. The disposed flag
+finally block from clearing a newer operation's request handle. Pending is computed
+from the last turn rather than stored as a writable flag. The disposed flag
 also makes actions retained by a test inert after unmount.
 
-The API owns its 10/30-second timers and linked transport controllers. Its deadline
+The API owns its 10/70-second timers and linked transport controllers. Its deadline
 covers body reading as well as obtaining headers. See the [canonical API guide](../api/chat.md)
 for exact error categories and cleanup. The browser stopping a request is not proof
 that the provider stopped processing it.
 
 ## Failure and fresh submission
 
-The user record remains after failure. The UI shows a local safe error, keeps the
+The user record retains a failed result after failure. The UI shows its local safe
+error beside that record, preserves older failures on later sends, keeps the
 next draft and permits a fresh submission. There is no automatic retry, provider
 fallback or exactly-once promise. Clear removes the visual dialogue and invalidates
 pending catalog/generation work; it retains the last catalog to avoid unnecessarily
@@ -122,8 +127,9 @@ where the deadline itself matters. No tests call a real provider.
 
 A composable is not persistence: reload loses the guest dialogue. Shared stores,
 authenticated history, streaming and caching remain separate phases. The next
-learning step is to review the two exercises in the component guide, then agree on
-the streaming contract in a later task; nothing in Phase 4 is implemented here.
+learning step is to review the two exercises in the component guide, then trace the Phase 4
+[context algorithm](conversation-context.md) and [computed derivations](vue-reactivity.md).
+Streaming remains a separate future task.
 
 ## References
 

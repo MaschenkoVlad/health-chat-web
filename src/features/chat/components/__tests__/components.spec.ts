@@ -11,6 +11,8 @@ enableAutoUnmount(afterEach)
 const inputProps = { modelValue: '', pending: false, disabled: false, maxLength: 2_000 }
 const message: ChatMessage = {
   id: 'stable-id',
+  turnId: 'turn-id',
+  outcome: 'answer',
   role: 'assistant',
   content: '<img src=x> synthetic text',
   createdAt: '2026-01-01T12:00:00Z',
@@ -79,7 +81,15 @@ describe('Component contracts', () => {
 
   it('updates a bubble from props and supports the empty slot fallback', async () => {
     const wrapper = mount(MessageBubble, { props: { message } })
-    await wrapper.setProps({ message: { ...message, role: 'user', content: 'new content' } })
+    await wrapper.setProps({
+      message: {
+        ...message,
+        role: 'user',
+        modelId: 'opaque-groq',
+        result: { status: 'pending' },
+        content: 'new content',
+      },
+    })
     expect(wrapper.get('.message-author').text()).toBe('You')
     expect(wrapper.get('.message-content').text()).toBe('new content')
     expect(mount(MessageList, { props: { messages: [] } }).text()).toBe('No messages yet')
