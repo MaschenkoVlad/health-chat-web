@@ -12,6 +12,7 @@ function setup(transport?: ChatApi) {
   const api = {
     loadModels: vi.fn<ChatApi['loadModels']>().mockResolvedValue(catalog),
     sendMessage: vi.fn<ChatApi['sendMessage']>(),
+    streamMessage: vi.fn<ChatApi['streamMessage']>(),
   }
   let chat: ReturnType<typeof useChat> | undefined
   const wrapper = mount(
@@ -30,20 +31,20 @@ describe('useChat lifecycle', () => {
   it('captures prior pairs before append and switches provider only on explicit subsequent send', async () => {
     const { api, chat } = setup()
     await flushPromises()
-    api.sendMessage.mockResolvedValue({ answer: 'Synthetic first answer', outcome: 'answer' })
+    api.streamMessage.mockResolvedValue({ answer: 'Synthetic first answer', outcome: 'answer' })
     chat.draft.value = 'First question'
     await chat.sendMessage()
     expect(chat.contextPairCount.value).toBe(1)
     chat.selectedModelId.value = 'opaque-gemini'
-    expect(api.sendMessage).toHaveBeenCalledTimes(1)
+    expect(api.streamMessage).toHaveBeenCalledTimes(1)
     expect(chat.messages.value).toHaveLength(2)
     const response = deferred<MessageResponse>()
-    api.sendMessage.mockReturnValueOnce(response.promise)
+    api.streamMessage.mockReturnValueOnce(response.promise)
     chat.draft.value = 'Second question'
     const pending = chat.sendMessage()
     chat.draft.value = 'Edited next draft'
     chat.selectedModelId.value = 'opaque-groq'
-    const snapshot = api.sendMessage.mock.calls[1]?.[0]
+    const snapshot = api.streamMessage.mock.calls[1]?.[0]
     expect(snapshot).toEqual({
       message: 'Second question',
       modelId: 'opaque-gemini',
@@ -65,7 +66,7 @@ describe('useChat lifecycle', () => {
     async (outcome) => {
       const { api, chat } = setup()
       await flushPromises()
-      api.sendMessage.mockResolvedValue({ answer: 'Unmodified server text', outcome })
+      api.streamMessage.mockResolvedValue({ answer: 'Unmodified server text', outcome })
       chat.draft.value = 'Question'
       await chat.sendMessage()
       expect(chat.messages.value[0]).toMatchObject({ result: { status: 'completed' } })
@@ -78,44 +79,46 @@ describe('useChat lifecycle', () => {
       expect(chat.contextPairCount.value).toBe(outcome === 'answer' ? 1 : 0)
       chat.draft.value = 'Next question'
       await chat.sendMessage()
-      expect(api.sendMessage.mock.calls[1]?.[0].history).toHaveLength(outcome === 'answer' ? 2 : 0)
-      expect(api.sendMessage).toHaveBeenCalledTimes(2)
+      expect(api.streamMessage.mock.calls[1]?.[0].history).toHaveLength(
+        outcome === 'answer' ? 2 : 0,
+      )
+      expect(api.streamMessage).toHaveBeenCalledTimes(2)
     },
   )
 
   it('keeps a failed user turn with a safe error, excluding it on a fresh submission', async () => {
     const { api, chat } = setup()
     await flushPromises()
-    api.sendMessage.mockRejectedValueOnce(new ChatApiError('rate_limit', 429))
+    api.streamMessage.mockRejectedValueOnce(new ChatApiError('rate_limit', 429))
     chat.draft.value = 'Failed question'
     await chat.sendMessage()
-    expect(chat.messages.value).toHaveLength(1)
+    expect(chat.messages.value).toHaveLength(2)
     expect(chat.messages.value[0]).toMatchObject({
       role: 'user',
       result: { status: 'failed', error: { kind: 'rate_limit' } },
     })
     expect(chat.isPending.value).toBe(false)
     expect(chat.context.value).toEqual([])
-    expect(api.sendMessage).toHaveBeenCalledTimes(1)
-    api.sendMessage.mockResolvedValue({ answer: 'New answer', outcome: 'answer' })
+    expect(api.streamMessage).toHaveBeenCalledTimes(1)
+    api.streamMessage.mockResolvedValue({ answer: 'New answer', outcome: 'answer' })
     chat.draft.value = 'New explicit question'
     await chat.sendMessage()
-    expect(api.sendMessage.mock.calls[1]?.[0].history).toEqual([])
-    expect(chat.messages.value).toHaveLength(3)
+    expect(api.streamMessage.mock.calls[1]?.[0].history).toEqual([])
+    expect(chat.messages.value).toHaveLength(4)
     expect(chat.messages.value[0]).toMatchObject({ result: { status: 'failed' } })
   })
 
   it('bounds six successful exchanges and clears all conversation state while retaining selection', async () => {
     const { api, chat } = setup()
     await flushPromises()
-    api.sendMessage.mockResolvedValue({ answer: 'Answer', outcome: 'answer' })
+    api.streamMessage.mockResolvedValue({ answer: 'Answer', outcome: 'answer' })
     for (let index = 0; index < 6; index += 1) {
       chat.draft.value = `Question ${index}`
       await chat.sendMessage()
     }
     expect(chat.messages.value).toHaveLength(12)
     expect(chat.contextPairCount.value).toBe(4)
-    expect(api.sendMessage.mock.calls[5]?.[0].history?.[0]?.content).toBe('Question 1')
+    expect(api.streamMessage.mock.calls[5]?.[0].history?.[0]?.content).toBe('Question 1')
     chat.selectedModelId.value = 'opaque-gemini'
     chat.draft.value = 'Unsent draft'
     chat.clearChat()
@@ -130,7 +133,7 @@ describe('useChat lifecycle', () => {
     expect(chat.models.value).toEqual(catalog.models)
     chat.draft.value = 'Fresh'
     await chat.sendMessage()
-    expect(api.sendMessage.mock.calls[6]?.[0].history).toEqual([])
+    expect(api.streamMessage.mock.calls[6]?.[0].history).toEqual([])
   })
 
   it.each(['clear', 'unmount'] as const)('disposes the real API timer on %s', async (action) => {
@@ -177,7 +180,7 @@ describe('useChat lifecycle', () => {
       await pending
       expect(chat.error.value?.kind).toBe('timeout')
       expect(chat.isPending.value).toBe(false)
-      expect(chat.messages.value).toHaveLength(1)
+      expect(chat.messages.value).toHaveLength(2)
       expect(fetchMock.mock.calls[1]?.[1]?.signal?.aborted).toBe(true)
       expect(vi.getTimerCount()).toBe(0)
       await vi.advanceTimersByTimeAsync(GENERATION_TIMEOUT_MS)
@@ -191,24 +194,25 @@ describe('useChat lifecycle', () => {
     const { api, chat } = setup()
     await flushPromises()
     const answer = deferred<MessageResponse>()
-    api.sendMessage.mockReturnValue(answer.promise)
+    api.streamMessage.mockReturnValue(answer.promise)
     chat.selectedModelId.value = 'opaque-gemini'
     chat.draft.value = '  synthetic example  '
     const pending = chat.sendMessage()
-    expect(chat.messages.value.map((item) => item.content)).toEqual(['synthetic example'])
+    expect(chat.messages.value.map((item) => item.content)).toEqual(['synthetic example', ''])
     expect(chat.draft.value).toBe('')
     expect(chat.isPending.value).toBe(true)
     chat.selectedModelId.value = 'opaque-groq'
     chat.draft.value = 'next draft'
     await chat.sendMessage()
     await chat.loadModels()
-    expect(api.sendMessage).toHaveBeenCalledExactlyOnceWith(
+    expect(api.streamMessage).toHaveBeenCalledExactlyOnceWith(
       {
         message: 'synthetic example',
         modelId: 'opaque-gemini',
         history: [],
       },
       expect.any(AbortSignal),
+      expect.any(Function),
     )
     expect(api.loadModels).toHaveBeenCalledTimes(1)
     answer.resolve({ answer: 'answer', outcome: 'answer' })
@@ -224,10 +228,10 @@ describe('useChat lifecycle', () => {
       await flushPromises()
       const old = deferred<MessageResponse>()
       const current = deferred<MessageResponse>()
-      api.sendMessage.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+      api.streamMessage.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
       chat.draft.value = 'old'
       const first = chat.sendMessage()
-      const oldSignal = api.sendMessage.mock.calls[0]?.[1]
+      const oldSignal = api.streamMessage.mock.calls[0]?.[1]
       chat.clearChat()
       expect(oldSignal?.aborted).toBe(true)
       chat.draft.value = 'new'
@@ -235,7 +239,7 @@ describe('useChat lifecycle', () => {
       if (outcome === 'resolve') old.resolve({ answer: 'stale', outcome: 'answer' })
       else old.reject(new Error('stale'))
       await first
-      expect(chat.messages.value.map((item) => item.content)).toEqual(['new'])
+      expect(chat.messages.value.map((item) => item.content)).toEqual(['new', ''])
       expect(chat.isPending.value).toBe(true)
       expect(chat.error.value).toBeNull()
       current.resolve({ answer: 'current answer', outcome: 'answer' })
@@ -270,11 +274,11 @@ describe('useChat lifecycle', () => {
       const { api, chat, wrapper } = setup()
       await flushPromises()
       const answer = deferred<MessageResponse>()
-      api.sendMessage.mockReturnValue(answer.promise)
+      api.streamMessage.mockReturnValue(answer.promise)
       chat.draft.value = 'example'
       const pending = chat.sendMessage()
       wrapper.unmount()
-      expect(api.sendMessage.mock.calls[0]?.[1].aborted).toBe(true)
+      expect(api.streamMessage.mock.calls[0]?.[1].aborted).toBe(true)
       const before = JSON.stringify({
         messages: chat.messages.value,
         pending: chat.isPending.value,
@@ -292,7 +296,7 @@ describe('useChat lifecycle', () => {
       ).toBe(before)
       await chat.sendMessage()
       await chat.loadModels()
-      expect(api.sendMessage).toHaveBeenCalledTimes(1)
+      expect(api.streamMessage).toHaveBeenCalledTimes(1)
       expect(api.loadModels).toHaveBeenCalledTimes(1)
     },
   )
@@ -305,5 +309,137 @@ describe('useChat lifecycle', () => {
     first.chat.selectedModelId.value = 'opaque-gemini'
     expect(second.chat.draft.value).toBe('')
     expect(second.chat.selectedModelId.value).toBe('opaque-groq')
+  })
+})
+
+describe('Streaming state and frame batching', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+  it('batches 100 deltas into one display write, then flushes the last frame on complete', async () => {
+    const frames = new Map<number, FrameRequestCallback>()
+    let id = 0
+    const raf = vi.fn((callback: FrameRequestCallback) => {
+      frames.set(++id, callback)
+      return id
+    })
+    const cancel = vi.fn((key: number) => frames.delete(key))
+    vi.stubGlobal('requestAnimationFrame', raf)
+    vi.stubGlobal('cancelAnimationFrame', cancel)
+    const { api, chat } = setup()
+    await flushPromises()
+    const pending = deferred<MessageResponse>()
+    api.streamMessage.mockReturnValue(pending.promise)
+    chat.draft.value = 'Batch question'
+    const result = chat.sendMessage()
+    const event = api.streamMessage.mock.calls[0]?.[2]
+    event?.({ type: 'start', requestId: 'id', modelId: 'opaque-groq' })
+    expect(chat.isDelivering.value).toBe(true)
+    for (let index = 0; index < 100; index++) event?.({ type: 'delta', text: 'x' })
+    expect(raf).toHaveBeenCalledOnce()
+    expect(chat.messages.value[1]?.content).toBe('')
+    frames.get(1)?.(16)
+    expect(chat.messages.value[1]?.content).toBe('x'.repeat(100))
+    event?.({ type: 'delta', text: '🧴 final' })
+    expect(chat.isPending.value).toBe(true)
+    expect(chat.contextPairCount.value).toBe(0)
+    pending.resolve({ answer: 'x'.repeat(100) + '🧴 final', outcome: 'answer' })
+    await result
+    expect(chat.messages.value[1]).toMatchObject({
+      status: 'completed',
+      content: 'x'.repeat(100) + '🧴 final',
+    })
+    expect(frames.size).toBe(0)
+    expect(chat.contextPairCount.value).toBe(1)
+  })
+  it.each(['before-start', 'partial'] as const)(
+    'stops %s immediately, excludes partials, ignores stale callbacks/finally',
+    async (mode) => {
+      vi.useFakeTimers()
+      const { api, chat } = setup()
+      await flushPromises()
+      const old = deferred<MessageResponse>()
+      const current = deferred<MessageResponse>()
+      api.streamMessage.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+      chat.draft.value = 'Old question'
+      const first = chat.sendMessage()
+      const event = api.streamMessage.mock.calls[0]?.[2]
+      if (mode === 'partial') {
+        event?.({ type: 'start', requestId: 'id', modelId: 'opaque-groq' })
+        event?.({ type: 'delta', text: 'Reviewed partial' })
+      }
+      chat.stopGeneration()
+      expect(api.streamMessage.mock.calls[0]?.[1].aborted).toBe(true)
+      expect(chat.messages.value[1]).toMatchObject({
+        status: 'cancelled',
+        content: mode === 'partial' ? 'Reviewed partial' : '',
+      })
+      expect(chat.isPending.value).toBe(false)
+      expect(chat.isCancelled.value).toBe(true)
+      expect(chat.error.value).toBeNull()
+      expect(vi.getTimerCount()).toBe(0)
+      chat.draft.value = 'Fresh question'
+      const second = chat.sendMessage()
+      expect(api.streamMessage.mock.calls[1]?.[0].history).toEqual([])
+      event?.({ type: 'delta', text: 'STALE' })
+      old.resolve({ answer: 'STALE', outcome: 'answer' })
+      await first
+      expect(chat.isPending.value).toBe(true)
+      expect(chat.messages.value.some((item) => item.content.includes('STALE'))).toBe(false)
+      current.resolve({ answer: 'Current', outcome: 'answer' })
+      await second
+      expect(chat.contextPairCount.value).toBe(1)
+    },
+  )
+  it.each(['timeout', 'network', 'provider_failure', 'invalid_response'] as const)(
+    'keeps partial text incomplete after %s',
+    async (kind) => {
+      const { api, chat } = setup()
+      await flushPromises()
+      api.streamMessage.mockImplementation(async (_request, _signal, emit) => {
+        emit({ type: 'start', requestId: 'id', modelId: 'opaque-groq' })
+        emit({ type: 'delta', text: 'Reviewed partial' })
+        throw new ChatApiError(kind)
+      })
+      chat.draft.value = 'Question'
+      await chat.sendMessage()
+      expect(chat.messages.value[1]).toMatchObject({
+        status: 'failed',
+        content: 'Reviewed partial',
+      })
+      expect(chat.error.value?.kind).toBe(kind)
+      expect(chat.isCancelled.value).toBe(false)
+      expect(chat.contextPairCount.value).toBe(0)
+    },
+  )
+})
+
+describe('Streaming scope disposal', () => {
+  it('flushes partial text and cancels RAF before ignoring callbacks after unmount', async () => {
+    const raf = vi.fn(() => 7)
+    const cancel = vi.fn()
+    vi.stubGlobal('requestAnimationFrame', raf)
+    vi.stubGlobal('cancelAnimationFrame', cancel)
+    try {
+      const { api, chat, wrapper } = setup()
+      await flushPromises()
+      const response = deferred<MessageResponse>()
+      api.streamMessage.mockReturnValue(response.promise)
+      chat.draft.value = 'Question'
+      const pending = chat.sendMessage()
+      const emit = api.streamMessage.mock.calls[0]?.[2]
+      emit?.({ type: 'start', requestId: 'id', modelId: 'opaque-groq' })
+      emit?.({ type: 'delta', text: 'Partial' })
+      wrapper.unmount()
+      expect(cancel).toHaveBeenCalledWith(7)
+      expect(chat.messages.value[1]).toMatchObject({ status: 'cancelled', content: 'Partial' })
+      emit?.({ type: 'delta', text: 'late' })
+      response.resolve({ answer: 'late', outcome: 'answer' })
+      await pending
+      expect(chat.messages.value[1]).toMatchObject({ status: 'cancelled', content: 'Partial' })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

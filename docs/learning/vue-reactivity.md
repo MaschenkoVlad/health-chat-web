@@ -2,7 +2,7 @@
 
 ## Learning objective
 
-Explain why Phase 4 derives context with `computed`, sends from an explicit action
+Explain why the chat derives context with `computed`, sends from an explicit action
 and cleans external work up by ownership. Compare Vue **3.5.46** with React without
 equating setup to a render. Read alongside the
 [fundamentals](vue-fundamentals.md) and [composable guide](vue-composables.md).
@@ -53,11 +53,11 @@ would capture only initialization-time length. A computed is therefore a reactiv
 relationship, not merely a translation of `useMemo`. Getters must not send requests
 or mutate their dependencies. There is no writable history copy to keep in sync.
 
-## Watch and watchEffect: isolated examples only
+## Watch and watchEffect: derivation versus side effects
 
-The current chat does not need a watcher: sends and clear are explicit events,
-network connectivity comes from browser listeners, and all other relationships
-are derived. This **standalone setup example is not production chat code**:
+The composable sends/clears from explicit events and derives state with computed.
+MessageList now has one real post-flush watcher for conditional auto-scroll; its source
+tracks displayed content/status, without deep watching or duplicating conversation state. This **standalone setup example is not production chat code**:
 
 ```ts
 import { ref, watch, watchEffect } from 'vue'
@@ -119,7 +119,9 @@ async function reveal() {
 }
 ```
 
-The chat does not auto-scroll, so a reader's position is preserved. Clear focuses
+MessageList follows updates only while the reader is near the bottom, using a post-flush
+watcher to measure the updated DOM. Scroll-up reading is preserved. Immediate scrolling
+avoids animation, including for reduced-motion users. Clear focuses
 the existing textarea through `ChatInput`'s exposed `focus()` method; it needs no
 tick because that element stays mounted. Answers and errors never move focus.
 
@@ -128,6 +130,37 @@ online/offline listeners. It is registered synchronously, not after an await. Th
 API's `finally` releases its deadline and cancellation relay on all terminal paths.
 Vue stopping its own effects does not automatically clean external requests/timers.
 See [the snapshot and cancellation sequence](conversation-context.md).
+
+## Streaming batches and observations
+
+In [useChat](../../src/features/chat/composables/useChat.ts), a request-local ordinary
+string accumulates validated delta text. One queued requestAnimationFrame copies that
+string into the reactive assistant record; subsequent deltas before that callback only
+append to the string. A 16ms timer is the fallback when RAF is unavailable. Complete,
+failure and Stop flush immediately and cancel the scheduled callback, so a paused
+background-tab RAF cannot lose the final suffix. Disposal flushes/cancels too.
+
+This small buffer is transient delivery machinery, not another writable conversation
+store. The terminal result replaces it with the parser's exact canonical answer.
+Only the assistant record is read by the display/context helper. Vue batches DOM updates
+within its own scheduler, but deltas arriving in separate asynchronous turns can still
+cause repeated patches and full Markdown rendering. RAF groups those display writes
+across reads up to one per frame; `nextTick` only waits for Vue's current DOM flush and
+would not itself provide that grouping.
+
+Observed in the deterministic composable test: 100 synchronous delta callbacks queue
+one RAF; displayed content stays unchanged before it, then contains all 100 characters.
+A final suffix followed by completion before the next RAF survives exactly, with no
+scheduled callback left. The test proves scheduling and text preservation, **not a
+wall-clock speedup**. No browser CPU/frame-time profiling or real-provider throughput
+measurement was performed. Markdown parsing/sanitization processes the growing string
+(up to 8,000 UTF-16 units); direct per-delta rendering would repeatedly process prefixes.
+No virtualization, workers or custom Vue renderer are warranted by current evidence.
+
+Unlike React state setters, Vue ref writes change the current reactive value immediately;
+DOM work is still scheduled. An ordinary closure buffer behaves like mutable non-render
+storage, not reactive state. The composable owns its cancellation just as external work
+in React requires cleanup, but setup does not rerun as a React render function would.
 
 ## Common mistakes and self-check
 

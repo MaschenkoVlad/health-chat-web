@@ -1,13 +1,11 @@
-# Temporary guest REST chat
+# Temporary guest streaming chat
 
 ## Purpose and status
 
-Phase 4 frontend behavior is implemented using the [agreed REST contract](../api/chat.md).
-One temporary guest dialogue stays in memory. Each explicit send includes bounded
-prior completed `answer` pairs. The page explains context limits, provider sharing,
-the informational health/beauty disclaimer and the synthetic-data-only warning.
-Backend Phase 4 handoff was inspected on 2026-12-15 with no contract mismatch found.
-Live integration remains unverified; no inference calls were authorized or made.
+Phase 5 frontend implements the [POST SSE contract](../api/chat-streaming.md), preserving
+Phase 4 catalog, JSON API, bounded context and all four outcomes. One guest dialogue
+stays in memory. The local backend still has only a Phase 4 JSON handoff; SSE delivery
+and safety buffering have been tested with mocks, not a live provider.
 
 ## Public boundaries and state ownership
 
@@ -15,10 +13,10 @@ Live integration remains unverified; no inference calls were authorized or made.
 | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [ChatPage](../../src/pages/ChatPage.vue)                              | Calls `useChat()` once and composes controls, status and empty-slot content. No HTTP implementation.                                                                                                                          |
 | [useChat](../../src/features/chat/composables/useChat.ts)             | Owns draft, associated messages/turn states, catalog, selected alias and connectivity hint per invocation; derives pending/error/context. Returns writable draft/selection refs, read-only state/computed values and actions. |
-| [ChatInput](../../src/features/chat/components/ChatInput.vue)         | Required string model; pending/disabled/maxLength props; payload-free `submit` event. Local IME state, initial focus and an exposed focus action for Clear. Draft remains parent-owned.                                       |
+| [ChatInput](../../src/features/chat/components/ChatInput.vue)         | Required string model; pending/disabled/maxLength props; payload-free `submit` and `stop` events. Local IME state, initial focus and an exposed focus action for Clear. Draft remains parent-owned.                           |
 | [ModelSelector](../../src/features/chat/components/ModelSelector.vue) | Required string model, read-only options and disabled prop. Native select with backend aliases and labels.                                                                                                                    |
 | [MessageList](../../src/features/chat/components/MessageList.vue)     | Read-only messages; stable IDs; optional typed `empty` named slot. List remains mounted; the page announces concise status separately.                                                                                        |
-| [MessageBubble](../../src/features/chat/components/MessageBubble.vue) | Read-only display record; safe text, role, outcome label, timestamp, captured model label and per-turn error.                                                                                                                 |
+| [MessageBubble](../../src/features/chat/components/MessageBubble.vue) | Read-only display record; plain user text / sanitized assistant Markdown, role, outcome label, timestamp, captured model label and per-turn error.                                                                            |
 | [API module](../../src/features/chat/api/chat.api.ts)                 | Native Fetch, response guards, safe typed errors and deadlines; no Vue dependency.                                                                                                                                            |
 | [Types](../../src/features/chat/types.ts)                             | Discriminated message/turn/outcome types, safe errors, catalog and metadata-free context DTOs.                                                                                                                                |
 
@@ -38,36 +36,39 @@ mutation. Only input and model selection have explicit two-way component binding
    newlines, repeats do not send. Composition state, `isComposing` and key code 229
    guard IME confirmation. `v-model` retains Vue's native composition handling.
 4. The composable captures trimmed text, model metadata and a copy of computed prior
-   context **before** adding one pending user message. Its UUID also identifies the
+   context **before** adding one pending user message and an empty waiting assistant record. Its UUID also identifies the
    turn. Pending derives from that user record immediately, blocking a second send
    before Vue patches disabled controls. Only the accepted draft clears; users can
    edit the next draft while waiting. Model selection/refresh stay disabled while pending.
-5. Success marks that user record completed and appends its associated assistant
-   record with the captured model label, returned text and outcome. All four outcomes
-   render as assistant responses. Failure marks only the original user record failed
-   with a safe actionable error; no assistant record is fabricated. Errors remain
-   beside failed messages after subsequent sends. Fresh submission is explicit and may
-   consume another quota; there is no retry/fallback loop or auto-send on reconnect.
+5. Start changes waiting to delivering; deltas accumulate outside Vue and flush at most
+   once per animation frame. After complete plus validated EOF, remaining text flushes
+   synchronously and the existing assistant becomes completed with the public outcome.
+   Errors mark the user failed and assistant incomplete, retaining reviewed partial text.
+   Stop flushes, marks cancelled and aborts. Empty cancellation shows a compact stopped
+   label. None of these paths fabricate success, append duplicate records or retry.
 6. Clear invalidates both outstanding request handles and aborts them, clears dialogue,
    draft and generation error, and retains the last catalog/selection. If initial catalog
    loading was cancelled, use Load models manually. Failed catalog refresh stays an
    error until manually recovered. Old results cannot append or reset newer pending state.
-7. `onScopeDispose` aborts both requests and removes online/offline listeners without
-   mutating rendered state. Guards also ignore non-cooperative fake API completions.
+7. `onScopeDispose` flushes and marks active delivery cancelled, aborts both requests,
+   cancels pending animation frames and removes online/offline listeners. Guards also ignore non-cooperative fake API completions.
    Remount/reload starts a separate empty conversation.
 
 The input initially focuses only if the document body still owns focus. Clear explicitly
 returns focus through its narrow exposed method (the textarea stays mounted). Answers,
-model loading and failures never refocus it. There is no automatic scrolling; reading
-older messages is undisturbed. `nextTick` is explained in the learning guide for later
-DOM work, not added without a current need.
+model loading and failures never refocus it. MessageList is a keyboard-focusable scroll
+region. A post-flush watcher follows new text only when the reader was within 64 px of
+the bottom; scrolling upward preserves position. Scrolling is immediate, with no smooth
+animation, also respecting reduced-motion preferences. The watcher is an actual DOM
+effect; there is no extra nextTick or deep watcher.
 
 ## Context and turn representation
 
 The existing flat list is the only writable conversation collection. User and
 assistant records share `turnId`; a user owns `result.status` (`pending`, `completed`
-or `failed`), while assistant text/outcome exist once on the assistant record.
-`isPending`, latest `error`, `isEmpty`, `canClear`, `canSend`, `context` and
+or `failed`/`cancelled`), while assistant owns text and delivery status (`waiting`,
+`delivering`, `completed`, `failed`, `cancelled`). Only a completed assistant has outcome.
+`isPending`, `isDelivering`, `isCancelled`, latest `error`, `isEmpty`, `canClear`, `canSend`, `context` and
 `contextPairCount` are computed. Controllers are ordinary closure variables.
 
 The pure [context helper](../../src/features/chat/conversation-context.ts) checks
@@ -79,30 +80,34 @@ the server may trim more. Excluded clarification turns require a restated questi
 See [the selection and privacy guide](../learning/conversation-context.md).
 
 The message list is not a live region: a separate polite atomic status announces
-waiting, response received, failure or reset without rereading the history. Outcome
+waiting, delivering, received, stopped, failure or reset without rereading the history. Outcome
 labels and errors remain available in normal reading order. No fake progress steps.
 
 ## Security and limitations
 
-Both roles use text interpolation with `white-space: pre-wrap`; no HTML or Markdown
-renderer is installed. No guest content is stored in localStorage, IndexedDB or a
-server history endpoint. The backend necessarily receives the submitted current
-message **and included prior pairs**, including after switching providers, and handles
-provider access and safety policy; the UI is not a medical
-safety boundary. Provider retention/cancellation is not guaranteed by frontend memory.
+Assistant Markdown passes through [the dedicated trust boundary](../learning/markdown-security.md):
+raw HTML disabled, images rendered as escaped alt text, HTTP(S)-only links, then a narrow
+DOMPurify policy before v-html. User content and errors use interpolation. Partial
+Markdown uses the same policy and an incomplete marker. Provider review is a separate
+boundary and does not guarantee HTML safety or medical correctness.
+
+No guest content is persisted in localStorage, IndexedDB or a server history endpoint.
+The backend receives the current message and eligible prior pairs, including after a
+model switch. Browser abort cannot guarantee provider cancellation or data deletion.
+The UI truthfully waits during backend review, with no fabricated progress/tokens.
 
 [Phase 2 mock](../../src/features/chat/mocks/mock-reply.ts) remains a deterministic
 **test fixture only** (600 ms, `sleep`, `skincare`, `/error`). A test helper adapts it to
 fake HTTP responses. Runtime code never imports it, and `/error` has no special
 meaning in the real application. There is no user-selectable mock mode.
 
-No streaming, stop control, accounts, multiple chats, unbounded model context,
-Markdown, auto-scroll, offline app shell or saved data is implemented. Offline events
+No accounts, multiple chats, unbounded model context, offline app shell or saved data
+is implemented. No virtualization is introduced. Offline events
 show a hint; generation requires connectivity. The document grows with messages.
 
 ## Manual smoke test (requires separate authorization for inference)
 
-1. Start the Phase 4 backend and this frontend as described in the [README](../../README.md).
+1. First obtain/verify the matching Phase 5 backend handoff, then start that backend and this frontend as described in the [README](../../README.md).
    Confirm catalog loading/empty/error behavior without submitting a message.
 2. Only after explicit developer authorization and available non-paid quota, select
    each configured provider in turn. Use synthetic “What is niacinamide?” then
@@ -117,7 +122,11 @@ show a hint; generation requires connectivity. The document grows with messages.
 5. Clear during a pending response, then send a fresh synthetic question. Expect empty
    prior context, preserved model selection, focus on the composer and no stale result.
    Clear stops browser waiting; it does not guarantee stopped provider work/billing.
-6. For deterministic faults/outcomes, use the existing mocked tests. Check viewport
+6. Stop before start and during reviewed delivery. Verify cancelled/incomplete labels,
+   preserved text, one request only and exclusion from later history. Scroll upward
+   during delivery; your reading position should remain. Inspect HTTPS links and inert
+   HTML-like user/model text. Confirm final text survives a terminal arriving before RAF.
+7. For deterministic faults/outcomes, use the existing mocked tests. Check viewport
    wrapping, keyboard/OS IME and screen-reader announcements manually when available.
 
 Do not make paid calls or use personal medical data. UI and mock tests do not establish
@@ -125,6 +134,11 @@ model safety. A running backend is not evidence that its provider accounts have 
 
 ## Verification and learning
 
+- [Parser tests](../../src/features/chat/api/__tests__/sse-parser.spec.ts) and
+  [stream API tests](../../src/features/chat/api/__tests__/chat-stream.spec.ts): byte/frame
+  splits, UTF-8, ordering, terminal validation, bounds, HTTP/SSE failures and reader cleanup.
+- [Markdown tests](../../src/features/chat/components/__tests__/markdown.spec.ts): DOM-aware
+  URL, HTML, image and partial/final formatting checks.
 - [Context tests](../../src/features/chat/__tests__/conversation-context.spec.ts): pair
   ordering/eligibility, exact UTF-16 bounds, corrupt records, no mutation or splitting.
 - [Root smoke test](../../src/app/__tests__/App.spec.ts): real component tree, warnings,

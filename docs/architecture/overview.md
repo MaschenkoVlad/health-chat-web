@@ -1,10 +1,10 @@
 # Architecture overview
 
-## Implemented through Phase 4
+## Implemented through Phase 5 frontend
 
 This Vue 3 / TypeScript SPA has one temporary guest chat using a bounded multi-turn NestJS
-REST API. Plain/scoped CSS, Vite, ESLint, Prettier, Vitest and Vue Test Utils remain
-unchanged. No router, global store or new dependency was introduced.
+REST/catalog and POST SSE contract. Plain/scoped CSS, Vite, ESLint, Prettier, Vitest and Vue Test Utils remain
+unchanged. No router or global store was introduced. Markdown-it and DOMPurify own the Markdown trust boundary.
 
 ```text
 src/
@@ -18,9 +18,11 @@ src/
     components/
       ChatInput.vue             Parent-owned draft; submit event; local IME/focus
       ModelSelector.vue         Catalog options and parent-owned selected alias
-      MessageList.vue           List with named empty slot
-      MessageBubble.vue         Plain-text display record
+      MessageList.vue           List, empty slot and conditional auto-scroll
+      MessageBubble.vue         Plain user text / sanitized assistant Markdown
     composables/useChat.ts      Per-instance state, async orchestration, cleanup
+    markdown.ts                 Markdown rendering and sanitization
+    api/sse-parser.ts           Incremental UTF-8/SSE and protocol validation
     api/chat.api.ts             Fetch, runtime guards, deadlines, safe errors
     mocks/mock-reply.ts         Retained Phase 2 fixture; tests only
 ```
@@ -55,7 +57,7 @@ check identity. Scope cleanup removes browser listeners. See the
 ```text
 ChatInput / ModelSelector ↔ page-bound refs in useChat
 ChatInput submit → useChat → feature API → /api proxy → NestJS → selected provider
-                                        ← validated answer/outcome ←
+                                        ← validated start/delta; terminal + EOF ←
 MessageList ← associated turn/message update ← request-identity check
 ```
 
@@ -71,8 +73,7 @@ proxy/CORS conventions. The separate Phase 4 handoff was inspected on 2026-12-15
 and matches that contract; live provider integration remains unverified.
 
 [Global styles](../../src/app/styles.css) own typography and document focus; scoped
-component styles own layout and wrapping. Message text uses interpolation, never
-HTML. The textarea remains editable during pending work. Polite live regions report
+component styles own layout and wrapping. User text uses interpolation, never raw HTML. Assistant Markdown uses only sanitized renderer output. The textarea remains editable during pending work. Polite live regions report
 catalog and generation status, while a separate hint reports browser offline state.
 
 ## Tooling boundaries
@@ -87,10 +88,10 @@ catalog and generation status, while a separate hint reports browser offline sta
 
 ## Runtime, test and hosting boundaries
 
-Runtime always uses the real REST transport. The deterministic mock is imported
+Runtime uses the real catalog/POST SSE transport; the Phase 4 JSON method is retained. The deterministic mock is imported
 only by tests and the synthetic Fetch helper; failures never switch to mock mode.
 Tests run without provider keys or network calls. Dependency versions and the lockfile are
-unchanged by Phases 3 and 4.
+unchanged by Phases 3 and 4; Phase 5 adds only Markdown-it and DOMPurify runtime dependencies.
 
 The Vite development proxy forwards `/api` unchanged to port 3000. Production needs
 a real same-origin reverse proxy; preview proxying is disabled. No frontend env
@@ -100,14 +101,23 @@ to its separate repository. Live integration has not been verified.
 Guest history stays in memory and disappears on clear/reload. On each explicit
 send, bounded previous exchanges go to the selected provider through the backend,
 including after a model switch. Selecting alone does not transfer dialogue.
-Non-answer and failed turns stay visible but are excluded whole from later context. No persistence, account
-migration, remote history database, offline app shell, streaming, Markdown or model
+Non-answer and failed turns stay visible but are excluded whole from later context. No persistence, account migration, remote history database, offline app shell or model
 SDK belongs to this phase. The backend owns provider access and safety policy;
 frontend display rules do not guarantee medically safe answers.
 
-## Next phase, not implemented
+## Streaming boundaries and remaining integration
 
-Streaming requires a separately agreed contract and cancellation semantics. Router,
+The [SSE contract](../api/chat-streaming.md) comes from the Phase 5 task. Local backend
+inspection on 2026-12-19 found only Phase 4 JSON docs, so live SSE compatibility remains
+unverified. Requests are never silently downgraded. The parser is Vue-independent;
+callbacks carry validated delivery events. The composable owns request identity and a
+non-reactive text buffer, while the assistant record owns rendered partial/final text.
+Only completed answer pairs enter context. See [streaming](../learning/sse-and-fetch-streams.md)
+and [Markdown security](../learning/markdown-security.md) for the trust and lifecycle paths.
+
+## Later work, not implemented
+
+Router,
 Pinia, remote caching, signed-in history, local persistence, PWA and synchronization
 remain later tasks. This structure does not pre-create those modules.
 

@@ -13,6 +13,7 @@ const message: ChatMessage = {
   id: 'stable-id',
   turnId: 'turn-id',
   outcome: 'answer',
+  status: 'completed',
   role: 'assistant',
   content: '<img src=x> synthetic text',
   createdAt: '2026-01-01T12:00:00Z',
@@ -43,7 +44,7 @@ describe('Component contracts', () => {
     await wrapper.get('form').trigger('submit')
     await wrapper.get('textarea').trigger('keydown', { key: 'Enter' })
     expect(wrapper.emitted('submit')).toBeUndefined()
-    expect(wrapper.get<HTMLButtonElement>('button').element.disabled).toBe(true)
+    expect(wrapper.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(true)
     expect(wrapper.get('textarea').element.disabled).toBe(false)
   })
 
@@ -113,5 +114,25 @@ describe('Component contracts', () => {
     expect(wrapper.get('select').element.disabled).toBe(true)
     await wrapper.setProps({ modelValue: '', options: [], disabled: false })
     expect(wrapper.get('select').element.disabled).toBe(true)
+  })
+})
+
+describe('Reader scroll position', () => {
+  it('follows near the bottom after DOM updates and preserves a deliberate scroll up', async () => {
+    const wrapper = mount(MessageList, { props: { messages: [message] } })
+    const viewport = wrapper.get<HTMLElement>('.conversation-body')
+    Object.defineProperties(viewport.element, {
+      scrollHeight: { configurable: true, value: 1000 },
+      clientHeight: { configurable: true, value: 400 },
+    })
+    viewport.element.scrollTop = 590
+    await viewport.trigger('scroll')
+    await wrapper.setProps({ messages: [{ ...message, content: 'Updated' }] })
+    expect(viewport.element.scrollTop).toBe(1000)
+    viewport.element.scrollTop = 100
+    await viewport.trigger('scroll')
+    await wrapper.setProps({ messages: [{ ...message, content: 'More text' }] })
+    expect(viewport.element.scrollTop).toBe(100)
+    expect(viewport.attributes('tabindex')).toBe('0')
   })
 })

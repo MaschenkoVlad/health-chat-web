@@ -19,7 +19,14 @@ export function completedPair(
       content: userText,
       result: { status: 'completed' },
     },
-    { ...metadata, id: `${id}-answer`, role: 'assistant', content: answer, outcome },
+    {
+      ...metadata,
+      id: `${id}-answer`,
+      role: 'assistant',
+      content: answer,
+      status: 'completed',
+      outcome,
+    },
   ]
 }
 
@@ -49,7 +56,8 @@ export function createMockFetch() {
       throw new Error('Invalid test request')
     }
     const answer = await requestMockReply(body.message, init.signal)
-    return Response.json({ answer, outcome: 'answer' })
+    const modelId = 'modelId' in body && typeof body.modelId === 'string' ? body.modelId : ''
+    return streamResponse(answer, 'answer', modelId)
   })
 }
 
@@ -66,4 +74,21 @@ export function deferred<T>() {
     reject = rejectPromise
   })
   return { promise, resolve, reject }
+}
+
+/** Wire-format fixture; no provider or runtime fallback. */
+export function frame(type: string, payload: unknown) {
+  return `event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`
+}
+export function streamResponse(
+  answer: string,
+  outcome: ChatOutcome = 'answer',
+  modelId = 'opaque-groq',
+) {
+  return new Response(
+    frame('start', { requestId: 'test-request', modelId }) +
+      frame('delta', { text: answer }) +
+      frame('complete', { outcome }),
+    { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } },
+  )
 }

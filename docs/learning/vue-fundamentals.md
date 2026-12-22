@@ -83,7 +83,8 @@ In React, this inexpensive boolean would normally be calculated directly during 
 
 `:` abbreviates `v-bind`; `@` abbreviates `v-on`. The Enter handler applies `preventDefault` only after checking Shift and IME, so it does not break newline insertion or candidate confirmation. `v-model` itself defers updates during composition; the explicit guard also protects the form from submitting older committed text. See [forms](https://vuejs.org/guide/essentials/forms.html) and [event modifiers](https://vuejs.org/guide/essentials/event-handling.html#event-modifiers).
 
-Keys belong to message identities, not positions or freshly generated values in a template. Message creation assigns each UUID once. CSS `white-space: pre-wrap` preserves text newlines without introducing an HTML renderer.
+Keys belong to message identities, not positions or freshly generated values in a template. Message creation assigns each UUID once. CSS `white-space: pre-wrap` preserves user text newlines. Phase 5 assistant content uses
+the [sanitized Markdown pipeline](markdown-security.md).
 
 ## Async work and lifecycle
 
@@ -202,7 +203,7 @@ The `@/` alias appears in both [Vite configuration](../../vite.config.ts) and [T
 1. Add a `remainingCharacters` computed display next to the existing count. Derive it from the limit and character count, without a watcher or extra writable ref. At 1,995 units it should show 5 remaining; at 2,001 it should clearly show 1 over the limit and keep Send disabled.
 2. Explain why `canSend` should be computed rather than copied into a ref by a watcher. Trace whitespace → valid draft → pending → failure. Identify every source the watcher would need and the duplicated-state/timing problems it would introduce. Expected conclusion: eligibility is derived data, not a side effect.
 
-Continue with [component communication](vue-component-communication.md) and [composables](vue-composables.md), now implemented in Phase 3. Streaming, accounts and persistence remain separate later tasks.
+Continue with [component communication](vue-component-communication.md) and [composables](vue-composables.md), now implemented in Phase 3. See the implemented [SSE guide](sse-and-fetch-streams.md); accounts and persistence remain later tasks.
 
 ## References
 

@@ -19,12 +19,15 @@ const {
   contextPairCount,
   isLoadingModels,
   isPending,
+  isDelivering,
+  isCancelled,
   catalogError,
   error,
   isOffline,
   loadModels,
   sendMessage,
   clearChat,
+  stopGeneration,
 } = useChat()
 
 const composer = useTemplateRef<InstanceType<typeof ChatInput>>('composer')
@@ -93,11 +96,13 @@ function clearConversation() {
       <p class="context-note">
         On Send, included previous exchanges are sent to the selected cloud provider, including
         after switching models. Switching alone sends nothing. Refusals, clarifications, safety
-        guidance and failed turns are excluded; after a clarification, restate your question.
+        guidance, failed and interrupted turns are excluded; after a clarification, restate your
+        question.
       </p>
       <p class="context-note">
         Guest conversation is not saved by this app. Clear removes it locally and stops waiting;
-        provider processing may continue.
+        provider processing may continue after Stop or Clear. A new send may consume additional
+        quota.
       </p>
       <p v-if="isOffline" class="offline-note" role="status">
         Your browser reports that you are offline. AI replies need a connection; this hint does not
@@ -114,7 +119,10 @@ function clearConversation() {
       </MessageList>
 
       <div class="reply-status" role="status" aria-live="polite" aria-atomic="true">
-        <p v-if="isPending">Waiting for a response…</p>
+        <p v-if="isPending">
+          {{ isDelivering ? 'Delivering reviewed response…' : 'Waiting for a reviewed response…' }}
+        </p>
+        <p v-else-if="isCancelled">Response stopped. Any partial text is incomplete.</p>
         <p v-else-if="error" class="error-text">
           Response failed. Review the error beside your message; you can send a new message.
         </p>
@@ -128,6 +136,7 @@ function clearConversation() {
         :disabled="!canUseModel"
         :max-length="MAX_MESSAGE_LENGTH"
         @submit="sendMessage"
+        @stop="stopGeneration"
       />
     </section>
   </main>

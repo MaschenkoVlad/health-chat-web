@@ -8,7 +8,7 @@ const props = defineProps<{
   disabled: boolean
   maxLength: number
 }>()
-const emit = defineEmits<{ submit: [] }>()
+const emit = defineEmits<{ submit: []; stop: [] }>()
 const isComposing = ref(false)
 const input = useTemplateRef<HTMLTextAreaElement>('input')
 const characterCount = computed(() => draft.value.length)
@@ -70,6 +70,9 @@ onMounted(() => {
         </p>
       </div>
       <button class="send-button" type="submit" :disabled="!canSubmit">Send</button>
+      <button v-if="pending" class="send-button stop-button" type="button" @click="emit('stop')">
+        Stop generation
+      </button>
     </div>
     <p id="length-error" class="error-text" aria-live="polite">
       <template v-if="isOverLimit">

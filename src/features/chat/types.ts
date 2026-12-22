@@ -59,6 +59,7 @@ export type TurnResult =
   | { readonly status: 'pending' }
   | { readonly status: 'completed' }
   | { readonly status: 'failed'; readonly error: ChatError }
+  | { readonly status: 'cancelled' }
 
 interface MessageBase {
   readonly id: string
@@ -70,20 +71,42 @@ interface MessageBase {
 
 /**
  * Memory-only flat display list with explicit turn association and role-specific fields.
- * A completed user record is followed by its assistant; failures never fabricate one.
+ * A user owns the turn result; its assistant owns delivery state and partial text.
  * @see docs/learning/conversation-context.md
  */
 export type ChatMessage = MessageBase &
   (
     | { readonly role: 'user'; readonly modelId: string; readonly result: TurnResult }
-    | { readonly role: 'assistant'; readonly outcome: ChatOutcome }
+    | ({ readonly role: 'assistant' } & (
+        | { readonly status: 'completed'; readonly outcome: ChatOutcome }
+        | {
+            readonly status: 'waiting' | 'delivering' | 'failed' | 'cancelled'
+            readonly outcome?: never
+          }
+      ))
   )
 
 /** Vue-independent boundary; callers own cancellation, implementations own deadlines. */
 export interface ChatApi {
   loadModels(signal: AbortSignal): Promise<ModelCatalog>
   sendMessage(request: MessageRequest, signal: AbortSignal): Promise<MessageResponse>
+  streamMessage(
+    request: MessageRequest,
+    signal: AbortSignal,
+    onEvent: (event: ChatDeliveryEvent) => void,
+  ): Promise<MessageResponse>
 }
+
+/** Validated delivery notifications; success is returned only after terminal validation and EOF. */
+export type ChatDeliveryEvent =
+  | { readonly type: 'start'; readonly requestId: string; readonly modelId: string }
+  | { readonly type: 'delta'; readonly text: string }
+
+/** Exact named SSE event union. No provider metadata crosses this boundary. */
+export type ChatStreamEvent =
+  | ChatDeliveryEvent
+  | { readonly type: 'complete'; readonly outcome: ChatOutcome }
+  | { readonly type: 'error'; readonly code: string; readonly message: string }
 
 /** Raw draft limit in UTF-16 code units, including whitespace (Phase 2 behavior). */
 export const MAX_MESSAGE_LENGTH = 2_000
