@@ -30,6 +30,7 @@ export function buildConversationContext(messages: readonly ChatMessage[]): Hist
       user?.role !== 'user' ||
       user.result.status !== 'completed' ||
       assistant?.role !== 'assistant' ||
+      assistant.status !== 'completed' ||
       assistant.turnId !== user.turnId ||
       assistant.outcome !== 'answer' ||
       !isValidContent(user.content, MAX_MESSAGE_LENGTH) ||

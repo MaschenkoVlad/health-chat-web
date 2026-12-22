@@ -2,7 +2,7 @@
 
 ## Learning objective
 
-Follow data through the actual Phase 4 tree (preserving Phase 3 component boundaries), distinguish input data from events and
+Follow data through the actual Phase 5 tree (preserving Phase 3 component boundaries), distinguish input data from events and
 rendered content, and reproduce a component model without the macro. The installed
 Vue version is **3.5.46**. No additional runtime framework is involved.
 
@@ -12,7 +12,7 @@ App
     ├── ModelSelector                options/disabled ↓; selected alias ↕
     ├── MessageList                  messages ↓; #empty supplied by page
     │   └── MessageBubble × messages message ↓
-    └── ChatInput                    pending/disabled/maxLength ↓; draft ↕; submit ↑
+    └── ChatInput                    pending/disabled/maxLength ↓; draft ↕; submit/stop ↑
 ```
 
 The page also renders catalog/generation status, warnings and action buttons. Read
@@ -31,7 +31,7 @@ list types are also read-only in TypeScript. Use an event when requesting a chan
 [ChatInput](../../src/features/chat/components/ChatInput.vue) declares:
 
 ```ts
-const emit = defineEmits<{ submit: [] }>()
+const emit = defineEmits<{ submit: []; stop: [] }>()
 ```
 
 `emit('submit')` describes intent after local validation. The parent listens with
@@ -39,6 +39,9 @@ const emit = defineEmits<{ submit: [] }>()
 the draft. Component events do not bubble through the tree like native DOM events.
 Declaring `submit` also distinguishes it from an undeclared native listener falling
 through to the root form. The form itself uses `@submit.prevent` to prevent navigation.
+
+The Stop button emits `stop`; the page binds it to `stopGeneration`. Transport and
+AbortController remain in the owner/API, not in the input component.
 
 React commonly passes an `onSubmit` function prop; Vue declares a typed event
 contract. Both preserve a parent-owned state flow. Avoid mutating a prop or sending

@@ -1,7 +1,14 @@
 import { computed, onMounted, onScopeDispose, readonly, ref } from 'vue'
 import { chatApi, toChatError, type ChatApiError } from '../api/chat.api'
 import { buildConversationContext } from '../conversation-context'
-import { MAX_MESSAGE_LENGTH, type ChatApi, type ChatMessage, type ModelCatalog } from '../types'
+import {
+  MAX_MESSAGE_LENGTH,
+  type ChatApi,
+  type ChatMessage,
+  type ModelCatalog,
+  type TurnResult,
+  type ChatOutcome,
+} from '../types'
 
 /**
  * One memory-only guest conversation per invocation, called synchronously in setup.
@@ -19,12 +26,18 @@ export function useChat(api: ChatApi = chatApi) {
   const isOffline = ref(false)
 
   const lastMessage = computed(() => messages.value[messages.value.length - 1])
-  const isPending = computed(
-    () => lastMessage.value?.role === 'user' && lastMessage.value.result.status === 'pending',
+  const lastUser = computed(() => {
+    const user = messages.value[messages.value.length - 2]
+    return user?.role === 'user' ? user : undefined
+  })
+  const isPending = computed(() => lastUser.value?.result.status === 'pending')
+  const isDelivering = computed(
+    () => lastMessage.value?.role === 'assistant' && lastMessage.value.status === 'delivering',
   )
+  const isCancelled = computed(() => lastUser.value?.result.status === 'cancelled')
   const error = computed(() => {
-    const last = lastMessage.value
-    return last?.role === 'user' && last.result.status === 'failed' ? last.result.error : null
+    const result = lastUser.value?.result
+    return result?.status === 'failed' ? result.error : null
   })
   const isEmpty = computed(() => messages.value.length === 0)
   const canClear = computed(() => !isEmpty.value || draft.value.length > 0)
@@ -48,7 +61,7 @@ export function useChat(api: ChatApi = chatApi) {
   )
 
   let catalogRequest: AbortController | undefined
-  let generationRequest: AbortController | undefined
+  let generationRequest: { controller: AbortController; stop: () => void } | undefined
   let disposed = false
 
   /** Refresh manually; preserve a still-configured selection, otherwise use the valid default. */
@@ -79,10 +92,10 @@ export function useChat(api: ChatApi = chatApi) {
   }
 
   /**
-   * Captures context before appending a pending user turn; accepts synchronously once.
-   * Completion checks both request identity and turn ID. Later edits/selection cannot
-   * change the request, and a fresh submission never retries or duplicates an old turn.
-   * @see docs/learning/conversation-context.md
+   * Snapshot context/model before append. A request-local string batches deltas into one
+   * reactive write per animation frame. Terminal/stop flushes immediately, even in background
+   * tabs where RAF may pause. Identity guards cover callbacks, promise completion and finally.
+   * @see docs/learning/vue-reactivity.md
    */
   async function sendMessage() {
     const model = selectedModel.value
@@ -92,60 +105,118 @@ export function useChat(api: ChatApi = chatApi) {
     const modelLabel = model.label
     const history = context.value.map(({ role, content }) => ({ role, content }))
     const turnId = crypto.randomUUID()
-    const request = new AbortController()
+    const controller = new AbortController()
+    let text = ''
+    let cancelFrame: (() => void) | undefined
+    const userIndex = messages.value.length
+    const assistantIndex = userIndex + 1
+    const request = { controller, stop }
     generationRequest = request
-    messages.value.push({
-      id: turnId,
-      turnId,
-      role: 'user',
-      content: message,
-      modelId,
-      modelLabel,
-      createdAt: new Date().toISOString(),
-      result: { status: 'pending' },
-    })
+    const metadata = { turnId, modelLabel, createdAt: new Date().toISOString() }
+    messages.value.push(
+      {
+        ...metadata,
+        id: turnId,
+        role: 'user',
+        content: message,
+        modelId,
+        result: { status: 'pending' },
+      },
+      { ...metadata, id: crypto.randomUUID(), role: 'assistant', content: '', status: 'waiting' },
+    )
     draft.value = ''
 
-    try {
-      const response = await api.sendMessage({ message, modelId, history }, request.signal)
+    function flush() {
+      cancelFrame?.()
+      cancelFrame = undefined
       if (generationRequest !== request) return
-      const index = messages.value.findIndex((item) => item.id === turnId)
-      const user = messages.value[index]
-      if (user?.role !== 'user' || user.result.status !== 'pending') return
-      messages.value[index] = { ...user, result: { status: 'completed' } }
-      messages.value.push({
-        id: crypto.randomUUID(),
-        turnId,
-        role: 'assistant',
-        content: response.answer,
-        outcome: response.outcome,
-        modelLabel,
-        createdAt: new Date().toISOString(),
-      })
-    } catch (failure) {
-      if (generationRequest !== request) return
-      const index = messages.value.findIndex((item) => item.id === turnId)
-      const user = messages.value[index]
-      if (user?.role === 'user' && user.result.status === 'pending') {
-        messages.value[index] = {
-          ...user,
-          result: { status: 'failed', error: toChatError(failure) },
-        }
-      }
-    } finally {
-      if (generationRequest === request) {
-        generationRequest = undefined
+      const assistant = messages.value[assistantIndex]
+      if (
+        assistant?.role === 'assistant' &&
+        assistant.turnId === turnId &&
+        assistant.content !== text
+      ) {
+        messages.value[assistantIndex] = { ...assistant, content: text }
       }
     }
+    function scheduleFlush() {
+      if (cancelFrame) return
+      if (typeof requestAnimationFrame === 'function') {
+        const frame = requestAnimationFrame(flush)
+        cancelFrame = () => cancelAnimationFrame(frame)
+      } else {
+        const timer = setTimeout(flush, 16)
+        cancelFrame = () => clearTimeout(timer)
+      }
+    }
+    function finish(result: TurnResult, outcome?: ChatOutcome) {
+      flush()
+      if (generationRequest !== request) return
+      const user = messages.value[userIndex]
+      const assistant = messages.value[assistantIndex]
+      if (
+        user?.role !== 'user' ||
+        user.turnId !== turnId ||
+        assistant?.role !== 'assistant' ||
+        assistant.turnId !== turnId
+      )
+        return
+      messages.value[userIndex] = { ...user, result }
+      if (result.status === 'completed' && outcome) {
+        messages.value[assistantIndex] = { ...assistant, status: 'completed', outcome }
+      } else if (result.status === 'failed' || result.status === 'cancelled') {
+        messages.value[assistantIndex] = { ...assistant, status: result.status, outcome: undefined }
+      }
+    }
+    function stop() {
+      if (generationRequest !== request) return
+      finish({ status: 'cancelled' })
+      generationRequest = undefined
+      controller.abort()
+    }
+    try {
+      const response = await api.streamMessage(
+        { message, modelId, history },
+        controller.signal,
+        (event) => {
+          if (generationRequest !== request || controller.signal.aborted) return
+          const assistant = messages.value[assistantIndex]
+          if (assistant?.role !== 'assistant' || assistant.turnId !== turnId) return
+          if (event.type === 'start') {
+            messages.value[assistantIndex] = {
+              ...assistant,
+              status: 'delivering',
+              outcome: undefined,
+            }
+          } else {
+            text += event.text
+            scheduleFlush()
+          }
+        },
+      )
+      if (generationRequest !== request) return
+      text = response.answer
+      finish({ status: 'completed' }, response.outcome)
+    } catch (failure) {
+      if (generationRequest !== request) return
+      const error = toChatError(failure)
+      finish(error.kind === 'aborted' ? { status: 'cancelled' } : { status: 'failed', error })
+    } finally {
+      cancelFrame?.()
+      if (generationRequest === request) generationRequest = undefined
+    }
+  }
+
+  /** Flush reviewed partial text and invalidate synchronously; a fresh explicit send is allowed. */
+  function stopGeneration() {
+    generationRequest?.stop()
   }
 
   function cancelRequests() {
     const catalogToAbort = catalogRequest
-    const generationToAbort = generationRequest
     catalogRequest = undefined
-    generationRequest = undefined
+    stopGeneration()
     catalogToAbort?.abort()
-    generationToAbort?.abort()
   }
 
   /** Clear dialogue and invalidate both requests; keep the last catalog/selection for reuse. */
@@ -188,11 +259,14 @@ export function useChat(api: ChatApi = chatApi) {
     contextPairCount,
     isLoadingModels: readonly(isLoadingModels),
     isPending,
+    isDelivering,
+    isCancelled,
     catalogError: readonly(catalogError),
     error: readonly(error),
     isOffline: readonly(isOffline),
     loadModels,
     sendMessage,
     clearChat,
+    stopGeneration,
   }
 }

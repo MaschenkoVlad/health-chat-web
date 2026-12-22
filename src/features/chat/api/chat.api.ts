@@ -1,6 +1,8 @@
+import { createChatStreamParser, MAX_EVENT_BYTES, StreamProtocolError } from './sse-parser'
 import {
   MAX_ANSWER_LENGTH,
   type ChatApi,
+  type ChatDeliveryEvent,
   type ChatErrorKind,
   type ChatModel,
   type ChatOutcome,
@@ -10,7 +12,7 @@ import {
 } from '../types'
 
 export const CATALOG_TIMEOUT_MS = 10_000
-// Longer than Phase 4's total 60-second backend turn deadline, not one provider stage.
+// Retained against the documented Phase 4 60s total; recheck when Phase 5 handoff exists.
 export const GENERATION_TIMEOUT_MS = 70_000
 
 const errorMessages: Record<ChatErrorKind, string> = {
@@ -47,6 +49,7 @@ function httpError(status: number): ChatApiError {
   switch (status) {
     case 400:
     case 413:
+    case 406:
       return new ChatApiError('invalid_request', status)
     case 429:
       return new ChatApiError('rate_limit', status)
@@ -74,9 +77,9 @@ function isOutcome(value: unknown): value is ChatOutcome {
 }
 
 function isModel(value: unknown): value is ChatModel {
-  const { id, label, provider } = value as Record<string, unknown>
+  if (!isRecord(value)) return false
+  const { id, label, provider } = value
   return (
-    isRecord(value) &&
     isNonemptyString(id) &&
     isNonemptyString(label) &&
     ['groq', 'gemini'].includes(provider as string)
@@ -192,4 +195,194 @@ export async function sendMessage(
 }
 
 /** Default runtime transport; the mock reply module is a test fixture only. */
-export const chatApi: ChatApi = { loadModels, sendMessage }
+export const chatApi: ChatApi = { loadModels, sendMessage, streamMessage }
+
+function streamError(code: string): ChatApiError {
+  const kinds: Record<string, ChatErrorKind> = {
+    INVALID_REQUEST: 'invalid_request',
+    CONTEXT_BUDGET_EXCEEDED: 'invalid_request',
+    PAYLOAD_TOO_LARGE: 'invalid_request',
+    PROVIDER_RATE_LIMITED: 'rate_limit',
+    PROVIDER_INVALID_RESPONSE: 'provider_failure',
+    PROVIDER_FAILURE: 'provider_failure',
+    PROVIDER_UNAVAILABLE: 'unavailable',
+    PROVIDER_TIMEOUT: 'provider_timeout',
+  }
+  return new ChatApiError(
+    Object.prototype.hasOwnProperty.call(kinds, code) ? (kinds[code] ?? 'http') : 'http',
+  )
+}
+
+/**
+ * One POST SSE turn, with a deadline spanning headers, reviewed delivery and EOF.
+ * Only validated start/delta events reach the owner; completion waits for EOF so trailing
+ * protocol violations cannot enter history. Abort settles even if fetch ignores its signal.
+ * Reader cancellation is best effort and cannot hide a primary failure or delay settlement.
+ * @see docs/api/chat-streaming.md
+ */
+export async function streamMessage(
+  request: MessageRequest,
+  signal: AbortSignal,
+  onEvent: (event: ChatDeliveryEvent) => void,
+): Promise<MessageResponse> {
+  if (signal.aborted) throw new ChatApiError('aborted')
+  const controller = new AbortController()
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  let stopped = false
+  let eof = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let cancel = () => {}
+  function releaseReader() {
+    const current = reader
+    reader = undefined
+    if (!current) return
+    if (!eof) {
+      try {
+        void current.cancel().catch(() => {})
+      } catch {
+        /* best effort */
+      }
+    }
+    try {
+      current.releaseLock()
+    } catch {
+      /* never mask the primary error */
+    }
+  }
+  const cancelled = new Promise<never>((_resolve, reject) => {
+    const stop = (kind: 'aborted' | 'timeout') => {
+      stopped = true
+      clearTimeout(timer)
+      reject(new ChatApiError(kind))
+      controller.abort()
+      releaseReader()
+    }
+    cancel = () => stop('aborted')
+    signal.addEventListener('abort', cancel, { once: true })
+    timer = setTimeout(() => stop('timeout'), GENERATION_TIMEOUT_MS)
+  })
+
+  async function receive(): Promise<MessageResponse> {
+    const response = await fetch('/api/chat/message', {
+      method: 'POST',
+      cache: 'no-store',
+      signal: controller.signal,
+      headers: { Accept: 'text/event-stream', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: request.message,
+        modelId: request.modelId,
+        history: request.history?.map(({ role, content }) => ({ role, content })),
+      }),
+    })
+    // A non-cooperative fetch can resolve after the race has already settled.
+    if (stopped) {
+      try {
+        await response.body?.cancel()
+      } catch {
+        /* best effort */
+      }
+      throw new ChatApiError('aborted')
+    }
+    const contentType = response.headers.get('content-type') ?? ''
+    if (!response.ok) {
+      // Preserve safe status classification for HTML/proxy failures; never show body text.
+      if (/^application\/json(?:\s*;|$)/i.test(contentType)) {
+        let body: unknown
+        if (!response.body || typeof response.body.getReader !== 'function')
+          throw new ChatApiError('invalid_response')
+        try {
+          reader = response.body.getReader()
+        } catch {
+          throw new ChatApiError('invalid_response')
+        }
+        const decoder = new TextDecoder('utf-8', { fatal: true })
+        let text = ''
+        let size = 0
+        while (!stopped) {
+          const chunk = await reader.read()
+          if (stopped) throw new ChatApiError('aborted')
+          if (chunk.done) {
+            eof = true
+            break
+          }
+          size += chunk.value.byteLength
+          if (size > MAX_EVENT_BYTES) throw new ChatApiError('invalid_response')
+          try {
+            text += decoder.decode(chunk.value, { stream: true })
+          } catch {
+            throw new ChatApiError('invalid_response')
+          }
+        }
+        try {
+          body = JSON.parse(text + decoder.decode())
+        } catch {
+          throw new ChatApiError('invalid_response')
+        }
+        if (
+          !isRecord(body) ||
+          Object.keys(body).length !== 3 ||
+          body.statusCode !== response.status ||
+          !isNonemptyString(body.code) ||
+          !isNonemptyString(body.message)
+        ) {
+          throw new ChatApiError('invalid_response')
+        }
+      } else {
+        try {
+          void response.body?.cancel().catch(() => {})
+        } catch {
+          /* best effort */
+        }
+      }
+      throw httpError(response.status)
+    }
+    if (
+      !/^text\/event-stream(?:\s*;\s*charset=utf-8)?\s*$/i.test(contentType) ||
+      !response.body ||
+      typeof response.body.getReader !== 'function'
+    ) {
+      try {
+        void response.body?.cancel().catch(() => {})
+      } catch {
+        /* best effort */
+      }
+      throw new ChatApiError('invalid_response')
+    }
+    try {
+      reader = response.body.getReader()
+    } catch {
+      throw new ChatApiError('invalid_response')
+    }
+    const parser = createChatStreamParser((event) => {
+      if (stopped) return
+      if (event.type === 'start' && event.modelId !== request.modelId)
+        throw new StreamProtocolError()
+      if (event.type === 'start' || event.type === 'delta') onEvent(event)
+    })
+    while (!stopped) {
+      const chunk = await reader.read()
+      if (stopped) throw new ChatApiError('aborted')
+      if (chunk.done) {
+        eof = true
+        break
+      }
+      parser.push(chunk.value)
+    }
+    const { answer, terminal } = parser.finish()
+    if (terminal.type === 'error') throw streamError(terminal.code)
+    return { answer, outcome: terminal.outcome }
+  }
+  try {
+    return await Promise.race([receive(), cancelled])
+  } catch (error) {
+    if (error instanceof ChatApiError) throw error
+    if (error instanceof StreamProtocolError) throw new ChatApiError('invalid_response')
+    if (error instanceof TypeError) throw new ChatApiError('network')
+    throw new ChatApiError('unexpected')
+  } finally {
+    stopped = true
+    clearTimeout(timer)
+    signal.removeEventListener('abort', cancel)
+    releaseReader()
+  }
+}

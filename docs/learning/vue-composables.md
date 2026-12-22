@@ -27,7 +27,7 @@ and the learning model easier to inspect.
 | `draft`, `selectedModelId`                                                                                                   | Writable refs connected to child `v-model`.                   |
 | `messages`, `isLoadingModels`, `catalogError`, `isOffline`                                                                   | Read-only views; actions/lifecycle own updates.               |
 | `models`, `hasCatalog`, `canUseModel`, `canSend`, `isPending`, `error`, `isEmpty`, `canClear`, `context`, `contextPairCount` | Computed values; no second writable copy.                     |
-| `sendMessage`, `loadModels`, `clearChat`                                                                                     | Actions operating on the current refs.                        |
+| `sendMessage`, `loadModels`, `clearChat`, `stopGeneration`                                                                   | Actions operating on the current refs.                        |
 | Request handles, disposed flag                                                                                               | Ordinary closure variables used for ownership, not rendering. |
 
 The page destructures the returned plain object. This retains each ref object, so
@@ -52,11 +52,11 @@ mount
 ChatInput submit
   → ChatPage handler → useChat.sendMessage
   → capture trimmed text + selected alias/label + bounded prior context snapshot
-  → append pending user record; clear accepted draft
+  → append pending user + waiting assistant; clear accepted draft
   → chat.api POST /api/chat/message
   → development proxy / production reverse proxy → NestJS → selected provider
-  → NestJS answer/outcome → response guard → request-identity guard
-  → complete user turn; append associated assistant record → Vue patches MessageList
+  → NestJS SSE → parser/response guard → request-identity guard
+  → batch deltas into existing assistant; terminal + EOF completes turn → Vue DOM
 ```
 
 `onMounted` loads metadata and installs online/offline listeners. It does not infer
@@ -86,7 +86,7 @@ pairs and copied before adding the pending turn. Later draft edits and computed
 updates cannot change the captured request.
 The assistant's label is also captured, rather than read from a later selection.
 
-Success, catch and finally all compare the operation's controller with the active
+Success, catch and finally all compare the operation's request object with the active
 handle. Clear/disposal sets that handle to undefined **before** aborting. Aborting
 alone is insufficient: a continuation may already be queued, or a fake transport
 may ignore the signal. Identity guards prevent late text/errors and prevent an old
@@ -108,7 +108,8 @@ fallback or exactly-once promise. Clear removes the visual dialogue and invalida
 pending catalog/generation work; it retains the last catalog to avoid unnecessarily
 reloading metadata. If no catalog was loaded, use the explicit Load models action.
 
-No watcher is necessary for this event-driven flow. Watchers remain appropriate
+No watcher is necessary inside useChat for this event-driven flow; MessageList has a
+post-flush DOM watcher for conditional scrolling. Watchers remain appropriate
 for actual reactive side effects; they are covered with cleanup examples in the
 fundamentals guide. State derivation belongs in computed getters.
 
@@ -126,10 +127,10 @@ API module with fake Fetch, verifying the visible controls and serialized contra
 where the deadline itself matters. No tests call a real provider.
 
 A composable is not persistence: reload loses the guest dialogue. Shared stores,
-authenticated history, streaming and caching remain separate phases. The next
+authenticated history and caching remain separate phases. The next
 learning step is to review the two exercises in the component guide, then trace the Phase 4
 [context algorithm](conversation-context.md) and [computed derivations](vue-reactivity.md).
-Streaming remains a separate future task.
+Continue with the implemented [SSE ownership flow](sse-and-fetch-streams.md).
 
 ## References
 

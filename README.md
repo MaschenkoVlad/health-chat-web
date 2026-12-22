@@ -2,33 +2,32 @@
 
 An educational Vue frontend for general health, skincare, beauty, nutrition, sleep and wellbeing information. The backend is a separate NestJS repository.
 
-## Current scope: Phase 4
+## Current scope: Phase 5 frontend
 
-The application provides one temporary guest chat using the real NestJS REST API.
-It loads configured Gemini/Groq aliases from the backend catalog. Each explicit
-send includes the current trimmed message, selected alias and up to four recent
-complete `answer` pairs (at most 24,000 UTF-16 content units). Older dialogue stays
-visible. Failed/pending/refusal/clarification/safety turns are excluded whole from
-future context; after a clarification, restate the question.
+One temporary guest chat uses the backend model catalog and POST SSE contract.
+Each explicit send includes the current trimmed message, selected opaque alias and
+up to four complete successful answer pairs (24,000 UTF-16 prior-content units).
+Failed, pending, cancelled and non-answer turns stay visible but never enter context.
+Guest dialogue stays in memory; Clear/reload removes it. Switching models sends nothing
+until the next explicit Send, which shares eligible context with that selected provider.
 
-All four server outcomes render as plain assistant text with a label. Failures stay
-beside the original user message. Guest dialogue remains in memory; clear/reload
-removes it. On Send, included previous exchanges go to the selected cloud provider,
-including after switching models; selecting alone sends no dialogue. Clear aborts
-browser waiting and invalidates late results, but cannot guarantee stopped provider
-processing or deletion of information already sent.
+The UI waits while the backend prepares/reviews output, then displays reviewed delivery.
+Stop aborts browser work and preserves partial text as incomplete; provider processing
+may continue and another send can consume quota. No automatic retry/fallback exists.
+Assistant Markdown is sanitized; user text remains plain text. Input/IME behavior and
+2,000-unit raw draft limits remain unchanged. Auto-scroll follows only near the bottom.
 
-Send with the button or Enter; Shift+Enter inserts a newline, and IME confirmation
-does not submit. The raw draft limit is 2,000 UTF-16 code units including whitespace.
-Over-limit text stays editable. Accepted text appears immediately; the next draft
-remains editable while waiting. Catalog/answer failures are visible and recoverable
-manually, with no automatic generation retry or provider fallback.
+**Integration limitation:** the inspected separate backend still documents Phase 4
+JSON-only behavior; its Phase 5 streaming handoff is absent. This frontend follows the
+SSE contract supplied in the task and rejects JSON responses for streaming requests.
+Live SSE/provider behavior has not been verified; no provider calls were made.
+The JSON API parser and catalog behavior remain available for existing callers/tests.
 
-The real API is the only runtime mode. Phase 2's deterministic mock remains a test
-fixture; `/error` is no longer a runtime command. Both user and model text render as
-plain text. Use synthetic examples only. The app provides general information, not
-diagnosis or treatment. There are no accounts, persistence, streaming, Markdown or
-offline app-shell support. See the [chat guide](docs/features/chat.md).
+There are no accounts, persistence, multiple chats or offline app shell. Use synthetic
+examples only; the app provides general information, not diagnosis or treatment.
+See [chat behavior](docs/features/chat.md), [SSE contract](docs/api/chat-streaming.md),
+[streaming learning guide](docs/learning/sse-and-fetch-streams.md) and
+[Markdown security](docs/learning/markdown-security.md).
 
 ## Prerequisites and setup
 
@@ -75,14 +74,14 @@ Production hosting must provide a same-origin `/api` reverse proxy to NestJS.
 `dist/` contains no proxy server. `npm run preview` has API proxying disabled and is
 only for local bundle inspection unless an external proxy is provided.
 
-The separate backend's Phase 4 API handoff was inspected read-only on 2026-12-15
-and matches the [frontend contract](docs/api/chat.md): required `{ answer, outcome }`,
-bounded history and UTF-16 limits. Turn requests use a 70-second client deadline
-for the backend's default 60-second total deadline; the catalog keeps 10 seconds.
-A Phase 3 `{ answer }` response is rejected as a contract mismatch.
-Live integration has **not** been tested; no provider calls were authorized or made.
-Missing/incompatible servers show safe errors, not mock runtime answers. See the
-[manual smoke procedure](docs/features/chat.md#manual-smoke-test-requires-separate-authorization-for-inference).
+The backend's inspected Phase 4 default is a 60-second total turn deadline. The
+frontend retains 70 seconds for generation and 10 seconds for catalog loading.
+Confirm the Phase 5 whole-turn deadline before using SSE live. The production reverse
+proxy must forward streaming responses without response buffering and allow sufficient
+idle/total time for the backend's initial review delay. This hosting configuration is
+not supplied by `dist/` and has not been verified here.
+
+See the [manual smoke procedure](docs/features/chat.md#manual-smoke-test-requires-separate-authorization-for-inference).
 
 ## Commands
 
@@ -143,7 +142,16 @@ link targets were checked. Deterministic fixtures cover bounded context, all out
 request snapshots, provider switching, timeout and late completions after clear/unmount.
 No real backend/provider calls or paid calls were made. Browser layout, actual OS IME
 and screen-reader behavior were not rechecked for Phase 4; live integration remains
-unverified. The backend handoff matches the implemented contract. Phase 5 was not started.
+unverified. The backend handoff matches the implemented contract. Phase 5 had not started at that checkpoint.
+
+Phase 5 frontend verification (2026-12-19): **232 tests in 10 files**, type checking,
+ESLint, formatting and production build passed. All local documentation link targets
+were checked (excluding illustrative code), and the diff passed whitespace checks.
+Coverage includes every byte split of UTF-8/SSE fixtures, protocol/size failures,
+Stop/timeout/stale work, reader cleanup, DOM-aware Markdown security and deterministic
+RAF batching. The 100-delta batching test proves one scheduled frame and exact final
+text; no browser performance speedup is claimed. No browser layout, native OS IME,
+screen-reader or live backend/provider session was performed in this phase.
 
 Formatting deliberately excludes contributor-owned `AGENTS.md` files and [documentation guidelines](docs/agent/documentation-guidelines.md) so routine formatting preserves their contents.
 
@@ -153,6 +161,7 @@ Current locked versions:
 
 | Tool                            | Version                |
 | ------------------------------- | ---------------------- |
+| markdown-it / DOMPurify         | 15.1.1 / 3.5.1         |
 | Vue                             | 3.5.46                 |
 | TypeScript / vue-tsc            | 6.0.3 / 3.3.14         |
 | Vite / Vue plugin               | 8.4.0 / 6.0.11         |
@@ -173,6 +182,11 @@ TypeScript intentionally stays on `~6.0.3`: the current [typescript-eslint suppo
 
 Known tooling limitations as of 2026-11-26: `npm audit` reports five moderate findings in the development-only Vue Test Utils → js-beautify → editorconfig/glob/minimatch dependency chain, with no high or critical findings. `npm audit --omit=dev` reports none. The latest Vue Test Utils still includes this chain; npm's suggested forced fix downgrades it to 2.4.11, whose dependency tree also reported moderate findings during initialization. No forced audit fixes or major transitive overrides were applied.
 
+Audit refresh on 2026-12-19 reports **5 moderate and 1 critical** findings in existing
+dev dependencies, including cross-spawn (Windows command handling). Markdown-it and
+DOMPurify are not listed. The previous dependency versions were preserved; no forced
+fixes/downgrades were applied as part of Phase 5. Review tooling remediation separately.
+
 On macOS, npm 11.20 may report that the optional `fsevents` installation script has no `allowScripts` decision. No install-script policy was added by this upgrade; review that package before changing your npm script policy.
 
 ## Project guides
@@ -182,10 +196,15 @@ On macOS, npm 11.20 may report that the optional `fsevents` installation script 
 - [Architecture overview](docs/architecture/overview.md)
 - [Temporary guest chat](docs/features/chat.md)
 - [Chat REST contract](docs/api/chat.md)
+- [POST SSE contract](docs/api/chat-streaming.md)
+- [Fetch streams and cancellation](docs/learning/sse-and-fetch-streams.md)
+- [Markdown security](docs/learning/markdown-security.md)
 - [Vue fundamentals for a React developer](docs/learning/vue-fundamentals.md)
 - [Vue component communication](docs/learning/vue-component-communication.md)
 - [Vue composables and async ownership](docs/learning/vue-composables.md)
 - [Vue reactivity, watchers and request snapshots](docs/learning/vue-reactivity.md)
 - [Conversation context and guardrail outcomes](docs/learning/conversation-context.md)
 
-The next learning step is to trace bounded context, then add a computed context-length display (exercise in the reactivity guide). Streaming is a separate future task with its own agreed contract; accounts, persistence and PWA support remain later phases.
+The next learning step is the UTF-8 → SSE → reactive buffer → sanitized Markdown exercise
+in the streaming guide. Backend Phase 5 integration needs its matching handoff and
+separate authorization for inference. Accounts, persistence and PWA remain later phases.

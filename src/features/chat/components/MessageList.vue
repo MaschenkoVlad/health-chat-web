@@ -1,15 +1,41 @@
 <script setup lang="ts">
-import type { VNode } from 'vue'
+import { useTemplateRef, watch, type VNode } from 'vue'
 import type { ChatMessage } from '../types'
 import MessageBubble from './MessageBubble.vue'
 
 /** Stable message IDs belong to the owner; the page supplies the optional empty-state copy. */
-defineProps<{ messages: readonly ChatMessage[] }>()
+const props = defineProps<{ messages: readonly ChatMessage[] }>()
 defineSlots<{ empty?: () => VNode[] }>()
+const viewport = useTemplateRef<HTMLDivElement>('viewport')
+let nearBottom = true
+function trackScroll() {
+  const element = viewport.value
+  if (element) nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight <= 64
+}
+// Actual DOM timing requirement: measure only after Vue patches the displayed text.
+watch(
+  () =>
+    props.messages.map((message) => [
+      message.content,
+      message.role === 'assistant' ? message.status : message.result.status,
+    ]),
+  () => {
+    const element = viewport.value
+    if (element && nearBottom) element.scrollTop = element.scrollHeight
+  },
+  { flush: 'post' },
+)
 </script>
 
 <template>
-  <div class="conversation-body">
+  <div
+    ref="viewport"
+    class="conversation-body"
+    tabindex="0"
+    role="region"
+    aria-label="Conversation history"
+    @scroll="trackScroll"
+  >
     <div v-if="messages.length === 0" class="conversation-empty">
       <slot name="empty"><p>No messages yet</p></slot>
     </div>
@@ -22,6 +48,9 @@ defineSlots<{ empty?: () => VNode[] }>()
 
 <style scoped>
 .conversation-body {
+  max-height: 60vh;
+  overflow-y: auto;
+  scroll-behavior: auto;
   min-height: 18rem;
 }
 .conversation-empty {

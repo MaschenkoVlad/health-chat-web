@@ -1,5 +1,10 @@
 # Chat REST contract
 
+This document retains the Phase 4 JSON/catalog contract. Phase 5 UI requests opt into
+[SSE with Accept: text/event-stream](chat-streaming.md); `sendMessage` and its JSON parser
+remain available for existing callers. Phase 4 handoff verification below does not verify
+the missing Phase 5 backend implementation.
+
 ## Status and routing
 
 Phase 4 frontend implements the agreed contract below. It uses native Fetch through
@@ -123,7 +128,7 @@ any normalization. The client preserves its exact whitespace. `outcome` is requi
 
 These are all normal responses. The UI does not infer outcome from text, generate
 replacement answers, expose policy internals or claim medical correctness. It
-renders text by interpolation; no Markdown, HTML or generated links.
+uses plain user text and, in Phase 5, [sanitized assistant Markdown](../learning/markdown-security.md).
 
 Missing/unknown/null/wrong-type outcomes and empty/oversized/nonstring answers are
 `invalid_response`. A Phase 3 `{ answer }` response is a **contract mismatch** and
@@ -191,7 +196,8 @@ identity before success/error and finally updates. Pending is derived from turn 
 before aborting on clear/disposal or catalog supersession. An aborted browser
 request does **not** prove the provider stopped or consumed no quota.
 
-There are no automatic retries, Stop button or retry-generation button. On failure
+There are no automatic retries or retry-generation button. Phase 5 adds a Stop control
+with [explicit partial-response semantics](chat-streaming.md). On failure
 the accepted user record stays visible and the user can type a new message. That
 is a new generation, potentially duplicating upstream work after an ambiguous
 failure. Exactly-once behavior and idempotency are not promised.

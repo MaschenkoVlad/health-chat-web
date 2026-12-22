@@ -9,7 +9,7 @@ imports backend code or reconstructs its safety policy.
 
 ## Three different kinds of history
 
-| Concept               | Actual Phase 4 behavior                                                                                                                |
+| Concept               | Current behavior                                                                                                                       |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | Guest display history | Every accepted user message and returned assistant response in memory, including failed and non-answer turns. Clear/reload removes it. |
 | LLM context           | A bounded subset copied into one explicit POST. A later request has no implicit provider memory.                                       |
@@ -32,11 +32,12 @@ type TurnResult =
   | { readonly status: 'pending' }
   | { readonly status: 'completed' }
   | { readonly status: 'failed'; readonly error: ChatError }
+  | { readonly status: 'cancelled' }
 ```
 
 The completed result contains no copy of the answer. The next assistant record has
-the same turn ID and owns its text and outcome. A failure keeps just the user and a
-safe actionable error, so it cannot masquerade as model content. Model switching
+the same turn ID and owns its text and outcome. A failure keeps the user with a safe local error and the assistant with explicit incomplete
+state and any reviewed partial text. Only completed assistants have an outcome. Model switching
 does not relabel old records or regenerate them.
 
 `status` and `role` are TypeScript discriminants. Narrowing `message.role === 'user'`
@@ -54,8 +55,8 @@ pure function called by a computed getter in
 [useChat](../../src/features/chat/composables/useChat.ts):
 
 1. Walk the display list backward. A candidate is a completed user record immediately
-   followed by an assistant with the same turn ID and outcome exactly `answer`.
-2. Skip whole pending/failed/refusal/clarification/safety turns. A missing/mismatched
+   followed by a completed assistant with the same turn ID and outcome exactly `answer`.
+2. Skip whole pending/failed/cancelled/refusal/clarification/safety turns. A missing/mismatched
    answer, blank text or entry over its length bound is corrupt for this purpose:
    **skip the whole pair** and continue to older eligible pairs. Never repair/truncate it.
 3. Include newest eligible pairs until reaching 4 pairs or 24,000 content units.

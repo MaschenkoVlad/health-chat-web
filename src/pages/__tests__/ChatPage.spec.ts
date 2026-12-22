@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import ChatPage from '@/pages/ChatPage.vue'
 import * as mockReply from '@/features/chat/mocks/mock-reply'
-import { createMockFetch, catalog, deferred } from '@/features/chat/__tests__/fixtures'
+import {
+  createMockFetch,
+  catalog,
+  deferred,
+  streamResponse,
+} from '@/features/chat/__tests__/fixtures'
 
 enableAutoUnmount(afterEach)
 
@@ -30,12 +35,12 @@ describe('Guest REST chat', () => {
       const wrapper = mount(ChatPage)
       await flushPromises()
       const answer = '<img src=x onerror="alert(1)">\n[example](javascript:alert(1))'
-      vi.mocked(fetch).mockResolvedValueOnce(Response.json({ answer, outcome }))
+      vi.mocked(fetch).mockResolvedValueOnce(streamResponse(answer, outcome))
       await wrapper.get('textarea').setValue('Synthetic question')
       await wrapper.get('form').trigger('submit')
       await flushPromises()
       expect(wrapper.get('.outcome-label').text()).toBe(label)
-      expect(wrapper.findAll('.message-content')[1]?.element.textContent).toBe(answer)
+      expect(wrapper.findAll('.message-content')[1]?.element.textContent?.trim()).toBe(answer)
       expect(wrapper.find('.turn-error').exists()).toBe(false)
       expect(wrapper.find('img').exists()).toBe(false)
       expect(wrapper.find('a').exists()).toBe(false)
@@ -83,9 +88,7 @@ describe('Guest REST chat', () => {
     await flushPromises()
     expect(wrapper.get('select').element.value).toBe('opaque-groq')
     await wrapper.get('select').setValue('opaque-gemini')
-    fetchMock.mockResolvedValueOnce(
-      Response.json({ answer: 'Synthetic answer.', outcome: 'answer' }),
-    )
+    fetchMock.mockResolvedValueOnce(streamResponse('Synthetic answer.', 'answer', 'opaque-gemini'))
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(fetchMock.mock.calls[1]?.[1]?.body).toBe(
@@ -177,10 +180,10 @@ describe('Guest REST chat', () => {
     expect(wrapper.get('.turn-error').text()).toContain('rate or quota limit')
     expect(wrapper.text()).not.toContain('hidden upstream details')
     expect(wrapper.get('select').element.value).toBe('opaque-gemini')
-    expect(wrapper.findAll('li')).toHaveLength(1)
+    expect(wrapper.findAll('.message')).toHaveLength(2)
     await vi.advanceTimersByTimeAsync(60_000)
     expect(fetch).toHaveBeenCalledTimes(2)
-    expect(wrapper.findAll('li')).toHaveLength(1)
+    expect(wrapper.findAll('.message')).toHaveLength(2)
   })
 
   it('updates the offline hint without automatically sending or claiming API reachability', async () => {
@@ -236,10 +239,10 @@ describe('Guest REST chat', () => {
     expect(wrapper.findAll('.message-content').map((message) => message.text())).toEqual(['sleep'])
     expect(wrapper.get('textarea').element.value).toBe('')
     expect(wrapper.get('time').attributes('datetime')).toBe('2026-01-01T12:00:00.000Z')
-    expect(wrapper.get('.reply-status').text()).toBe('Waiting for a response…')
+    expect(wrapper.get('.reply-status').text()).toBe('Waiting for a reviewed response…')
 
     await vi.advanceTimersByTimeAsync(mockReply.MOCK_REPLY_DELAY_MS - 1)
-    expect(wrapper.findAll('li')).toHaveLength(1)
+    expect(wrapper.findAll('.message')).toHaveLength(2)
     await vi.advanceTimersByTimeAsync(1)
     expect(wrapper.findAll('.message-author').map((author) => author.text())).toEqual([
       'You',
@@ -262,7 +265,7 @@ describe('Guest REST chat', () => {
     input.element.dispatchEvent(enter)
     await flushPromises()
     expect(enter.defaultPrevented).toBe(true)
-    expect(wrapper.findAll('li')).toHaveLength(1)
+    expect(wrapper.findAll('.message')).toHaveLength(2)
     await vi.advanceTimersByTimeAsync(mockReply.MOCK_REPLY_DELAY_MS)
     await input.setValue('skincare')
     await input.trigger('keydown', { key: 'Enter', repeat: true })
@@ -304,7 +307,7 @@ describe('Guest REST chat', () => {
     await input.trigger('compositionend')
     expect(wrapper.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(false)
     await wrapper.get('form').trigger('submit')
-    expect(wrapper.findAll('li')).toHaveLength(1)
+    expect(wrapper.findAll('.message')).toHaveLength(2)
   })
 
   it('blocks duplicate submissions while allowing the next draft to be edited', async () => {
@@ -316,7 +319,7 @@ describe('Guest REST chat', () => {
     await wrapper.get('form').trigger('submit')
     await wrapper.get('textarea').trigger('keydown', { key: 'Enter' })
     expect(wrapper.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(true)
-    expect(wrapper.findAll('li')).toHaveLength(1)
+    expect(wrapper.findAll('.message')).toHaveLength(2)
     expect(vi.getTimerCount()).toBe(2)
     await vi.advanceTimersByTimeAsync(mockReply.MOCK_REPLY_DELAY_MS)
     expect(wrapper.findAll('li')).toHaveLength(2)
@@ -335,18 +338,18 @@ describe('Guest REST chat', () => {
     await vi.advanceTimersByTimeAsync(mockReply.MOCK_REPLY_DELAY_MS)
 
     expect(wrapper.get('.turn-error').text()).toContain('An unexpected error prevented')
-    expect(wrapper.findAll('li')).toHaveLength(3)
+    expect(wrapper.findAll('.message')).toHaveLength(4)
     expect(wrapper.findAll('.message-content')[0]?.text()).toBe('sleep')
     expect(vi.getTimerCount()).toBe(0)
     await vi.advanceTimersByTimeAsync(5_000)
-    expect(wrapper.findAll('li')).toHaveLength(3)
+    expect(wrapper.findAll('.message')).toHaveLength(4)
 
     await wrapper.get('textarea').setValue('skincare')
     expect(wrapper.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(false)
     await wrapper.get('form').trigger('submit')
-    expect(wrapper.get('.reply-status').text()).toBe('Waiting for a response…')
+    expect(wrapper.get('.reply-status').text()).toBe('Waiting for a reviewed response…')
     await vi.advanceTimersByTimeAsync(mockReply.MOCK_REPLY_DELAY_MS)
-    expect(wrapper.findAll('li')).toHaveLength(5)
+    expect(wrapper.findAll('.message')).toHaveLength(6)
     expect(wrapper.findAll('.message-content')[4]?.text()).toContain('Demo skincare entry')
     expect(wrapper.get('.reply-status').text()).not.toContain('failed')
   })
@@ -421,7 +424,7 @@ describe('Guest REST chat', () => {
       expect(wrapper.findAll('.message-content').map((message) => message.text())).toEqual([
         'sleep',
       ])
-      expect(wrapper.get('.reply-status').text()).toBe('Waiting for a response…')
+      expect(wrapper.get('.reply-status').text()).toBe('Waiting for a reviewed response…')
       await vi.advanceTimersByTimeAsync(mockReply.MOCK_REPLY_DELAY_MS)
       expect(wrapper.findAll('li')).toHaveLength(2)
     },
@@ -444,4 +447,63 @@ describe('Guest REST chat', () => {
     expect(fresh.get('textarea').element.value).toBe('')
     expect(fresh.get('.reply-status').text()).not.toContain('failed')
   })
+})
+
+describe('Stop control', () => {
+  it.each([false, true])(
+    'stops with partial delivery=%s, keeps draft and permits a new explicit send',
+    async (partial) => {
+      const wrapper = mount(ChatPage)
+      await flushPromises()
+      let source: ReadableStreamDefaultController<Uint8Array> | undefined
+      const cancel = vi.fn()
+      vi.mocked(fetch).mockResolvedValueOnce(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              source = controller
+            },
+            cancel,
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        ),
+      )
+      await wrapper.get('textarea').setValue('Synthetic question')
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(wrapper.get('.reply-status').text()).toContain('Waiting for a reviewed response')
+      expect(wrapper.get('select').element.disabled).toBe(true)
+      if (partial) {
+        source?.enqueue(
+          new TextEncoder().encode(
+            'event: start\ndata: {"requestId":"id","modelId":"opaque-groq"}\n\nevent: delta\ndata: {"text":"**Reviewed** partial"}\n\n',
+          ),
+        )
+        await flushPromises()
+      }
+      expect(wrapper.get('.reply-status').text()).toContain(
+        partial ? 'Delivering reviewed' : 'Waiting for a reviewed response',
+      )
+      await wrapper.get('textarea').setValue('Next draft')
+      expect(wrapper.get('.stop-button').attributes('type')).toBe('button')
+      await wrapper.get('.stop-button').trigger('click')
+      await flushPromises()
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(wrapper.get('.reply-status').text()).toContain('Response stopped')
+      expect(wrapper.find('.outcome-label').exists()).toBe(false)
+      expect(wrapper.find('.stop-button').exists()).toBe(false)
+      expect(wrapper.find('.turn-error').exists()).toBe(false)
+      expect(wrapper.get('.delivery-label').text()).toContain(
+        partial ? 'Incomplete' : 'Stopped before',
+      )
+      expect(wrapper.findAll('strong').map((node) => node.text())).toEqual(
+        partial ? ['Reviewed'] : [],
+      )
+      expect(wrapper.get('textarea').element.value).toBe('Next draft')
+      expect(wrapper.get('select').element.disabled).toBe(false)
+      expect(wrapper.get<HTMLButtonElement>('button[type=submit]').element.disabled).toBe(false)
+      expect(wrapper.text()).toContain('0 exchange(s) available')
+      expect(fetch).toHaveBeenCalledTimes(2)
+    },
+  )
 })
