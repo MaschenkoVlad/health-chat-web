@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+package-lock.json
+
+# Preserve contributor-owned instructions verbatim.
+AGENTS.md
+**/AGENTS.md
+docs/agent/documentation-guidelines.md
