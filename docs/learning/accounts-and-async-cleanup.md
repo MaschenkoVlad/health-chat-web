@@ -60,6 +60,17 @@ serialization to cooperating same-origin tabs, not token sharing. The token rema
 inside a closure, and the API receives it only inside the `authorize` callback.
 Only GET can replay after 401; replaying a POST could generate twice or consume quota.
 
+Lock acquisition and HTTP execution have separate deadlines. After its turn in the
+local cookie queue, a mutation creates a `lockWaitController` and a 10-second timer.
+`AbortSignal.any` combines this wait cancellation with the owner's `cookieLifetime`.
+The resulting signal belongs to `navigator.locks.request`, while the auth request
+uses only `cookieLifetime` and its existing HTTP timeout. Granting the lock clears
+the waiting timer before starting the write; `finally` also clears it on failure
+or unmount. This preserves the full HTTP budget after a slow lock acquisition.
+A wait timeout cancels the queued lock request, leaving refresh in `unavailable`
+with manual retry/guest controls. Merely racing a timer against the lock promise
+would leave the request queued and could let a cookie write start after recovery.
+
 [ChatPage](../../src/pages/ChatPage.vue) watches `session.sessionVersion` synchronously
 to clear private data immediately. Its status watcher starts the saved list only
 after authentication and registers cleanup for leaving that scope. Vue tracks the

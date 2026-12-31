@@ -164,14 +164,11 @@ export function useSavedChats(authorize: Authorize, chat: Chat) {
           (a.turnId === b.turnId ? (a.role === 'user' ? -1 : 1) : a.turnId.localeCompare(b.turnId)),
       )
       chat.replaceMessages(combined)
-      // Latest-page reconciliation must not lose the marker for already loaded older pages.
-      if (
-        older ||
-        olderTurnsBefore.value === null ||
-        chat.messages.value.length === page.turns.length * 2
-      )
-        olderTurnsBefore.value = page.nextBefore
-      needsReload.value = false
+      // A latest-page reload can leave unseen turns between loaded pages. Follow its
+      // cursor through that gap; revisited turns are deduplicated by clientTurnId above.
+      olderTurnsBefore.value = page.nextBefore
+      // An older page can carry a current revision without showing the latest changes.
+      if (!older) needsReload.value = false
     } catch (failure) {
       if (turnRequest !== request) return
       error.value = safeError(failure)

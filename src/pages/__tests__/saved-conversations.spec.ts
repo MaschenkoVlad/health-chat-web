@@ -172,6 +172,73 @@ describe('saved chat page with deterministic HTTP and streams', () => {
       ),
     ).toBe(true)
   })
+  it('keeps the public catalog request alive through restoration and saved-chat selection', async () => {
+    const api = backend()
+    const models = deferred<Response>()
+    api.override((path) => (path === '/api/chat/models' ? models.promise : undefined))
+    const wrapper = mount(ChatPage)
+    await flushPromises()
+    expect(wrapper.text()).toContain(`Signed in as ${user.email}`)
+    expect(wrapper.get('#conversation-heading').text()).toBe(first.title)
+    const catalogSignal = api.requests.find((entry) => entry.path === '/api/chat/models')?.init
+      ?.signal
+    expect(catalogSignal?.aborted).toBe(false)
+    expect(wrapper.text()).toContain('Loading models…')
+    await wrapper.get('textarea').setValue('Synthetic skincare question')
+    expect(button(wrapper, 'Send').attributes('disabled')).toBeDefined()
+
+    await button(wrapper, second.title).trigger('click')
+    await flushPromises()
+    expect(wrapper.get('#conversation-heading').text()).toBe(second.title)
+    expect(wrapper.get('textarea').element.value).toBe('')
+    expect(catalogSignal?.aborted).toBe(false)
+    expect(wrapper.text()).toContain('Loading models…')
+
+    models.resolve(Response.json(catalog))
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Loading models…')
+    expect(wrapper.get('select').element.value).toBe(catalog.defaultModelId)
+    await wrapper.get('textarea').setValue('Synthetic sleep question')
+    expect(button(wrapper, 'Send').attributes('disabled')).toBeUndefined()
+    await wrapper.get('form[aria-label="Message composer"]').trigger('submit')
+    await flushPromises()
+    expect(api.requests.filter((entry) => entry.path === '/api/chat/models')).toHaveLength(1)
+    expect(
+      api.requests.filter((entry) => entry.path === `/api/conversations/${secondId}/messages`),
+    ).toHaveLength(1)
+    expect(wrapper.findAll('.message')).toHaveLength(2)
+  })
+  it('offers retry and guest recovery when another tab keeps the cookie lock', async () => {
+    vi.useFakeTimers()
+    const api = backend()
+    const request = vi.fn(
+      (_name: string, options: LockOptions) =>
+        new Promise<never>((_resolve, reject) => {
+          const abort = () => reject(new DOMException('Lock wait cancelled', 'AbortError'))
+          if (options.signal?.aborted) abort()
+          else options.signal?.addEventListener('abort', abort, { once: true })
+        }),
+    )
+    vi.stubGlobal('navigator', { onLine: true, locks: { request } })
+    const wrapper = mount(ChatPage)
+    await flushPromises()
+    expect(wrapper.text()).toContain('Restoring session')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(wrapper.text()).not.toContain('Restoring session')
+    expect(button(wrapper, 'Retry session').attributes('disabled')).toBeUndefined()
+    expect(button(wrapper, 'Continue as guest').attributes('disabled')).toBeUndefined()
+
+    await button(wrapper, 'Retry session').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Restoring session')
+    expect(request).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(10_000)
+    await button(wrapper, 'Continue as guest').trigger('click')
+    await wrapper.get('textarea').setValue('Synthetic skincare question')
+    expect(button(wrapper, 'Send').attributes('disabled')).toBeUndefined()
+    expect(wrapper.text()).not.toContain('Identity is unknown')
+    expect(api.requests.map((entry) => entry.path)).toEqual(['/api/chat/models'])
+  })
   it('discards guest history only on successful registration and never uploads it', async () => {
     const api = backend()
     api.override((path) =>
@@ -451,6 +518,80 @@ describe('saved chat page with deterministic HTTP and streams', () => {
     await flushPromises()
     expect(wrapper.findAll('.message')).toHaveLength(4)
   })
+  it.each([1, 2])(
+    'reaches every saved exchange after reloading across multiple new pages (sequence step %i)',
+    async (sequenceStep) => {
+      const api = backend()
+      const turns = Array.from({ length: 80 }, (_, index) =>
+        savedTurn({
+          clientTurnId: `20000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+          sequence: (index + 1) * sequenceStep,
+          message: `Synthetic question ${index + 1}`,
+        }),
+      )
+      let availableTurns = turns.slice(0, 40)
+      const historyPath = `/api/conversations/${firstId}`
+      api.override((path, init) => {
+        if (
+          init?.method !== 'GET' ||
+          (path !== historyPath && !path.startsWith(`${historyPath}?before=`))
+        )
+          return
+        const before = new URL(path, 'http://localhost').searchParams.get('before')
+        const eligibleTurns = availableTurns.filter(
+          (turn) => before === null || turn.sequence < Number(before),
+        )
+        const pageTurns = eligibleTurns.slice(-20)
+        return Response.json({
+          conversation: { ...first, revision: availableTurns.length * sequenceStep },
+          turns: pageTurns,
+          nextBefore: eligibleTurns.length > 20 ? (pageTurns[0]?.sequence ?? null) : null,
+        })
+      })
+      const wrapper = mount(ChatPage)
+      const displayedQuestions = () =>
+        wrapper.findAll('.message-user .message-content').map((message) => message.text())
+      await flushPromises()
+      expect(displayedQuestions()).toEqual(turns.slice(20, 40).map((turn) => turn.message))
+
+      // Another tab commits forty exchanges before this tab reloads its latest page.
+      availableTurns = turns
+      await button(wrapper, 'Reload saved chat').trigger('click')
+      await flushPromises()
+      expect(displayedQuestions()).toEqual(
+        [...turns.slice(20, 40), ...turns.slice(60)].map((turn) => turn.message),
+      )
+
+      await button(wrapper, 'Load older messages').trigger('click')
+      await flushPromises()
+      expect(displayedQuestions()).toEqual(turns.slice(20).map((turn) => turn.message))
+
+      // Revisit the already loaded page without duplicating its question/answer pairs.
+      await button(wrapper, 'Load older messages').trigger('click')
+      await flushPromises()
+      expect(displayedQuestions()).toEqual(turns.slice(20).map((turn) => turn.message))
+      expect(wrapper.findAll('.message')).toHaveLength(120)
+
+      await button(wrapper, 'Load older messages').trigger('click')
+      await flushPromises()
+      expect(displayedQuestions()).toEqual(turns.map((turn) => turn.message))
+      expect(wrapper.findAll('.message')).toHaveLength(160)
+      expect(wrapper.findAll('button').some((item) => item.text() === 'Load older messages')).toBe(
+        false,
+      )
+      expect(
+        api.requests
+          .filter((request) => request.path.startsWith(historyPath))
+          .map((request) => request.path),
+      ).toEqual([
+        historyPath,
+        historyPath,
+        `${historyPath}?before=${61 * sequenceStep}`,
+        `${historyPath}?before=${41 * sequenceStep}`,
+        `${historyPath}?before=${21 * sequenceStep}`,
+      ])
+    },
+  )
   it('does not accept an older page revision over the current revision', async () => {
     const api = backend()
     api.pages.set(firstId, {
@@ -595,6 +736,77 @@ describe('saved chat page with deterministic HTTP and streams', () => {
     expect(wrapper.text()).toContain('deadline')
     expect(api.requests.filter((r) => r.path.endsWith('/messages'))).toHaveLength(1)
     expect(api.requests.filter((r) => r.path === `/api/conversations/${firstId}`)).toHaveLength(2)
+  })
+  it('keeps send and rename blocked after an older page succeeds until the newest page loads', async () => {
+    const api = backend()
+    const currentTurn = savedTurn({ sequence: 3 })
+    const newestTurn = savedTurn({
+      clientTurnId: '20000000-0000-4000-8000-000000000003',
+      sequence: 4,
+      message: 'New synthetic skincare question',
+    })
+    api.pages.set(firstId, {
+      conversation: { ...first, revision: 3 },
+      turns: [currentTurn],
+      nextBefore: 3,
+    })
+    const wrapper = mount(ChatPage)
+    await flushPromises()
+    await wrapper.get('textarea').setValue('Synthetic follow-up')
+    expect(button(wrapper, 'Send').attributes('disabled')).toBeUndefined()
+
+    const changedConversation = { ...first, revision: 4 }
+    api.pages.set(firstId, {
+      conversation: changedConversation,
+      turns: [currentTurn, newestTurn],
+      nextBefore: 3,
+    })
+    api.setItems([changedConversation, second])
+    api.override((path, init) => {
+      if (path === `/api/conversations/${firstId}` && init?.method === 'GET')
+        return new Response(null, { status: 503 })
+      if (path === `/api/conversations/${firstId}?before=3`)
+        return Response.json({
+          conversation: changedConversation,
+          turns: [
+            savedTurn({
+              clientTurnId: '20000000-0000-4000-8000-000000000002',
+              message: 'Older synthetic skincare question',
+            }),
+          ],
+          nextBefore: null,
+        })
+    })
+    await button(wrapper, 'Rename chat').trigger('click')
+    await wrapper.get('#chat-title').setValue('My change')
+    await wrapper.get('form[aria-label="Rename conversation"]').trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain('latest version could not be loaded')
+    expect(button(wrapper, 'Save title').attributes('disabled')).toBeDefined()
+    expect(button(wrapper, 'Send').attributes('disabled')).toBeDefined()
+    expect(button(wrapper, 'Load older messages').attributes('disabled')).toBeUndefined()
+
+    await button(wrapper, 'Load older messages').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Older synthetic skincare question')
+    expect(wrapper.text()).not.toContain(newestTurn.message)
+    expect(button(wrapper, 'Send').attributes('disabled')).toBeDefined()
+    await button(wrapper, 'Rename chat').trigger('click')
+    await wrapper.get('#chat-title').setValue('My change')
+    expect(button(wrapper, 'Save title').attributes('disabled')).toBeDefined()
+    await wrapper.get('form[aria-label="Rename conversation"]').trigger('submit')
+    await wrapper.get('form[aria-label="Message composer"]').trigger('submit')
+    await flushPromises()
+    expect(api.requests.filter((r) => r.init?.method === 'PATCH')).toHaveLength(1)
+    expect(api.requests.filter((r) => r.path.endsWith('/messages'))).toHaveLength(0)
+
+    api.override(() => undefined)
+    await button(wrapper, 'Reload saved chat before sending').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain(newestTurn.message)
+    expect(button(wrapper, 'Send').attributes('disabled')).toBeUndefined()
+    await button(wrapper, 'Rename chat').trigger('click')
+    expect(button(wrapper, 'Save title').attributes('disabled')).toBeUndefined()
   })
   it('keeps a failed conflict reload explicit and requires reload before another rename', async () => {
     const api = backend()

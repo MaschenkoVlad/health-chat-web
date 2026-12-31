@@ -47,7 +47,7 @@ identity, with private UI hidden until deliberate retry or a fresh guest view.
 Login 401 has generic local copy and never triggers refresh. Registration 409 is
 also generic. 400, 403 and 429 have distinct local explanations; server error text
 is never rendered. Auth/CRUD requests have a 10-second total deadline, including
-JSON reading, and 204 is never parsed.
+JSON reading, starting when the HTTP request begins, and 204 is never parsed.
 
 `useSession` shares one refresh promise, refreshes within 30 seconds of expiry
 before protected work, and permits at most one protected **GET** replay after 401.
@@ -56,7 +56,14 @@ session on 401 but never replay. A different refresh identity clears private sta
 and requires deliberate restoration. Failed second GETs do not refresh again.
 
 Cookie mutations serialize in-tab and use the same-origin Web Lock
-`health-beauty-auth-cookie` when supported. No cross-tab token channel exists.
+`health-beauty-auth-cookie` when supported. After reaching the front of the in-tab
+queue, each mutation waits at most 10 seconds for that lock. A timeout cancels the
+queued lock request so it cannot start an auth write later. A failed refresh then
+exposes Retry session and Continue as guest; neither action runs automatically.
+Acquiring the lock clears the waiting timer, and the HTTP request receives its own
+10-second deadline. The in-tab queue still waits for an already started cookie
+mutation to settle before starting the next one. Unmount cancels pending lock waits
+and requests and clears their timers. No cross-tab token channel exists.
 Without Web Locks, tabs can race refresh rotation; rejection requires deliberate
 recovery, never a loop. Locks do not broadcast logout: another tab discovers it
 at its next protected operation. Already submitted server work and network-level
@@ -77,14 +84,14 @@ outcomes remain displayable; historical public model aliases remain visible even
 if removed from the current catalog. Runtime guards reject malformed pages,
 duplicate IDs, unordered sequences, over-limit content and invalid markers.
 
-| Method / path                           | Request                            | Success                                               |
-| --------------------------------------- | ---------------------------------- | ----------------------------------------------------- |
-| POST `/api/conversations`               | `{}` (server neutral title)        | 201 summary                                           |
-| GET `/api/conversations?cursor=…`       | Omit marker initially              | `{items:Summary[],nextCursor:string                   | null}` |
-| GET `/api/conversations/{id}?before=…`  | Exclusive sequence, omit initially | `{conversation:Summary,turns:Turn[],nextBefore:number | null}` |
-| PATCH `/api/conversations/{id}`         | `{title,expectedRevision}`         | Updated summary                                       |
-| DELETE `/api/conversations/{id}`        | No body                            | 204                                                   |
-| POST `/api/conversations/{id}/messages` | Private body below                 | Phase 5 JSON or negotiated SSE                        |
+| Method / path                           | Request                            | Success                                                         |
+| --------------------------------------- | ---------------------------------- | --------------------------------------------------------------- |
+| POST `/api/conversations`               | `{}` (server neutral title)        | 201 summary                                                     |
+| GET `/api/conversations?cursor=…`       | Omit marker initially              | `{items:Summary[],nextCursor:string \| null}`                   |
+| GET `/api/conversations/{id}?before=…`  | Exclusive sequence, omit initially | `{conversation:Summary,turns:Turn[],nextBefore:number \| null}` |
+| PATCH `/api/conversations/{id}`         | `{title,expectedRevision}`         | Updated summary                                                 |
+| DELETE `/api/conversations/{id}`        | No body                            | 204                                                             |
+| POST `/api/conversations/{id}/messages` | Private body below                 | Phase 5 JSON or negotiated SSE                                  |
 
 Every route is bearer-protected. Ownership comes from the server session, never a
 client owner ID. Missing/foreign conversations both return 404. Stale revision or

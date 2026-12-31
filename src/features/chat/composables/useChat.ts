@@ -230,13 +230,12 @@ export function useChat(api: ChatApi = chatApi, options: ChatOptions = {}) {
     catalogToAbort?.abort()
   }
 
-  /** Clear dialogue and invalidate both requests; keep the last catalog/selection for reuse. */
+  /** Clear dialogue and generation; the public catalog and its pending request belong to the page. */
   function clearChat() {
     if (isDisposed) return
-    cancelRequests()
+    stopGeneration()
     messages.value = []
     draft.value = ''
-    isLoadingModels.value = false
   }
 
   function updateConnectivityHint() {

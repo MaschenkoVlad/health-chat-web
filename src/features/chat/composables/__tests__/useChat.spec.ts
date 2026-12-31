@@ -248,25 +248,53 @@ describe('useChat lifecycle', () => {
     },
   )
 
-  it.each(['clear', 'unmount', 'supersede'] as const)(
-    'ignores a late catalog after %s',
-    async (action) => {
-      const { api, chat, wrapper } = setup()
-      await flushPromises()
-      const old = deferred<ModelCatalog>()
-      api.loadModels.mockReturnValueOnce(old.promise)
-      const pending = chat.loadModels()
-      const signal = api.loadModels.mock.calls[1]?.[0]
-      if (action === 'clear') chat.clearChat()
-      else if (action === 'unmount') wrapper.unmount()
-      else await chat.loadModels()
-      expect(signal?.aborted).toBe(true)
-      old.resolve({ models: [], defaultModelId: null })
-      await pending
-      expect(chat.models.value).toEqual(catalog.models)
-      expect(chat.selectedModelId.value).toBe('opaque-groq')
-    },
-  )
+  it('keeps a catalog refresh pending when the dialogue is cleared', async () => {
+    const { api, chat } = setup()
+    await flushPromises()
+    api.streamMessage.mockResolvedValueOnce({ answer: 'Synthetic answer', outcome: 'answer' })
+    chat.draft.value = 'Synthetic skincare question'
+    await chat.sendMessage()
+    const updatedCatalog = {
+      models: catalog.models.filter((model) => model.id === 'opaque-gemini'),
+      defaultModelId: 'opaque-gemini',
+    }
+    const response = deferred<ModelCatalog>()
+    api.loadModels.mockReturnValueOnce(response.promise)
+    const pending = chat.loadModels()
+    const signal = api.loadModels.mock.calls[1]?.[0]
+    chat.draft.value = 'Unsent draft'
+    chat.clearChat()
+    expect(chat.messages.value).toEqual([])
+    expect(chat.draft.value).toBe('')
+    expect(signal?.aborted).toBe(false)
+    expect(chat.isLoadingModels.value).toBe(true)
+    expect(chat.canUseModel.value).toBe(false)
+
+    response.resolve(updatedCatalog)
+    await pending
+    expect(chat.models.value).toEqual(updatedCatalog.models)
+    expect(chat.selectedModelId.value).toBe('opaque-gemini')
+    expect(chat.isLoadingModels.value).toBe(false)
+    expect(chat.catalogError.value).toBeNull()
+    expect(chat.canUseModel.value).toBe(true)
+    expect(api.loadModels).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['unmount', 'supersede'] as const)('ignores a late catalog after %s', async (action) => {
+    const { api, chat, wrapper } = setup()
+    await flushPromises()
+    const old = deferred<ModelCatalog>()
+    api.loadModels.mockReturnValueOnce(old.promise)
+    const pending = chat.loadModels()
+    const signal = api.loadModels.mock.calls[1]?.[0]
+    if (action === 'unmount') wrapper.unmount()
+    else await chat.loadModels()
+    expect(signal?.aborted).toBe(true)
+    old.resolve({ models: [], defaultModelId: null })
+    await pending
+    expect(chat.models.value).toEqual(catalog.models)
+    expect(chat.selectedModelId.value).toBe('opaque-groq')
+  })
 
   it.each(['resolve', 'reject'] as const)(
     'never mutates state after unmount and a late generation %s',

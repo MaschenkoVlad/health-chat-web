@@ -24,6 +24,12 @@ on the [conversations API](../../src/features/conversations/conversations.api.ts
 Auth remains independent; the page supplies an `Authorize` capability. The shared
 HTTP module owns only domain-independent destination/deadline/error mechanics.
 
+Session changes and saved-chat selection clear dialogue, drafts and generation
+through `clearChat()`. The public model catalog has the page's lifetime: a pending
+load continues through those resets. Restoration may finish before the catalog;
+once both saved-chat loading and the catalog succeed, a valid draft can be sent
+without a manual catalog retry.
+
 [ConversationPanel](../../src/features/conversations/ConversationPanel.vue) uses typed
 props/events for New, selection, rename, confirmed Delete and pagination. Loading
 does not create a blank server row. A fresh authenticated view opens the newest
@@ -32,6 +38,14 @@ read and ignores late completion/finally. Older pages prepend unique stable IDs;
 MessageList measures before patching and adjusts scrollTop after `nextTick`.
 Older revisions cannot replace a newer active revision. Titles/user text remain
 plain text; saved assistant text uses the existing sanitized renderer and outcomes.
+
+Every successful history load sets `olderTurnsBefore` to the returned `nextBefore`,
+including a reload of the latest page. If another tab adds enough turns to create a
+gap between loaded pages, subsequent older-page requests traverse that gap first.
+For example, after loading exchanges 21–40 and reloading 61–80, the next pages are
+41–60, 21–40 and 1–20. Already loaded exchanges remain visible and repeated IDs are
+deduplicated. This may reread known pages, but keeps all saved exchanges reachable
+without extra gap-tracking state or assumptions that sequence numbers are consecutive.
 
 Saved submissions snapshot revision, UUID, model and text before appending once.
 The account request contains no history; private context is assembled only by the
@@ -43,8 +57,11 @@ No generation automatically retries. Logout is always available while generating
 
 404 hides stale data and reloads the list; 409 loads the latest revision and asks
 for explicit review before retry; 401 uses session recovery without write replay;
-429 remains a quota/rate error. Transient failures retain valid data. A failed list
-refresh cannot remove a completed reply. See the full
+429 remains a quota/rate error. If the latest-page reload fails, `needsReload` keeps
+Send and Save title blocked until that page loads successfully. Older pages remain
+readable, but their success cannot clear the block: they may carry the current
+server revision without including the latest changes. Transient failures retain
+valid data. A failed list refresh cannot remove a completed reply. See the full
 [session/API and recovery contract](../api/accounts-and-conversations.md) and
 [Vue learning note](../learning/accounts-and-async-cleanup.md).
 
@@ -87,10 +104,10 @@ mutation. Only input and model selection have explicit two-way component binding
    Errors mark the user failed and assistant incomplete, retaining reviewed partial text.
    Stop flushes, marks cancelled and aborts. Empty cancellation shows a compact stopped
    label. None of these paths fabricate success, append duplicate records or retry.
-6. Clear invalidates both outstanding request handles and aborts them, clears dialogue,
-   draft and generation error, and retains the last catalog/selection. If initial catalog
-   loading was cancelled, use Load models manually. Failed catalog refresh stays an
-   error until manually recovered. Old results cannot append or reset newer pending state.
+6. Clear invalidates and aborts generation, clears dialogue, draft and generation error,
+   and retains the catalog/selection. An initial catalog load or refresh continues with
+   its loading/error state intact. Failed catalog refresh stays an error until manually
+   recovered. Old generation results cannot append or reset newer pending state.
 7. `onScopeDispose` flushes and marks active delivery cancelled, aborts both requests,
    cancels pending animation frames and removes online/offline listeners. Guards also ignore non-cooperative fake API completions.
    Remount/reload starts a separate empty conversation.

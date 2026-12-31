@@ -22,6 +22,29 @@ function setup() {
   if (!session) throw new Error('Missing session')
   return { session, wrapper }
 }
+function mockQueuedCookieLocks() {
+  const grants: (() => void)[] = []
+  const request = vi.fn((_name: string, options: LockOptions, callback: () => Promise<unknown>) => {
+    const waiting = deferred<void>()
+    const abort = () => waiting.reject(new DOMException('Lock wait cancelled', 'AbortError'))
+    if (options.signal?.aborted) abort()
+    else options.signal?.addEventListener('abort', abort, { once: true })
+    grants.push(() => waiting.resolve(undefined))
+    // A signal cancels only a pending lock request, never an acquired lock's callback.
+    return waiting.promise
+      .finally(() => options.signal?.removeEventListener('abort', abort))
+      .then(callback)
+  })
+  vi.stubGlobal('navigator', { locks: { request } })
+  return {
+    request,
+    grantNext() {
+      const grant = grants.shift()
+      if (!grant) throw new Error('No queued lock request')
+      grant()
+    },
+  }
+}
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(Response.json(sessionBody)))
@@ -198,6 +221,68 @@ describe('session ownership and auth boundary', () => {
     await vi.advanceTimersByTimeAsync(10_000)
     expect(session.state.value.status).toBe('unavailable')
     expect(vi.getTimerCount()).toBe(0)
+  })
+  it('cancels an overdue cookie lock wait and permits a deliberate restore retry', async () => {
+    vi.useFakeTimers()
+    const locks = mockQueuedCookieLocks()
+    const { session } = setup()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(9_999)
+    expect(session.state.value.status).toBe('restoring')
+    expect(fetch).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(session.state.value.status).toBe('unavailable')
+    expect(session.error.value).toContain('Retry or continue as a guest')
+    expect(locks.request.mock.calls[0]?.[1].signal?.aborted).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+    locks.grantNext()
+    await flushPromises()
+    expect(fetch).not.toHaveBeenCalled()
+
+    const retry = session.restore()
+    await flushPromises()
+    expect(session.state.value.status).toBe('restoring')
+    expect(locks.request).toHaveBeenCalledTimes(2)
+    locks.grantNext()
+    await retry
+    expect(session.state.value).toEqual({ status: 'authenticated', user })
+    expect(session.error.value).toBe('')
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it('gives the HTTP request its full deadline after waiting for the cookie lock', async () => {
+    vi.useFakeTimers()
+    const locks = mockQueuedCookieLocks()
+    vi.mocked(fetch).mockReturnValue(new Promise(() => {}))
+    const { session } = setup()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(9_000)
+    locks.grantNext()
+    await flushPromises()
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const requestSignal = vi.mocked(fetch).mock.calls[0]?.[1]?.signal
+
+    await vi.advanceTimersByTimeAsync(9_999)
+    expect(session.state.value.status).toBe('restoring')
+    expect(requestSignal?.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(session.state.value.status).toBe('unavailable')
+    expect(requestSignal?.aborted).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it('cancels the cookie lock wait and its timer when the owner unmounts', async () => {
+    vi.useFakeTimers()
+    const locks = mockQueuedCookieLocks()
+    const { wrapper } = setup()
+    await flushPromises()
+    wrapper.unmount()
+    await flushPromises()
+    expect(locks.request.mock.calls[0]?.[1].signal?.aborted).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+    locks.grantNext()
+    await flushPromises()
+    expect(fetch).not.toHaveBeenCalled()
   })
   it('aborts pending auth timers and ignores completion when its owner unmounts', async () => {
     vi.useFakeTimers()

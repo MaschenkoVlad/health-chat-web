@@ -97,9 +97,10 @@ and request identity. Phase 2's mock is now a test fixture only.
 
 `onScopeDispose` is registered synchronously during the composable's setup call.
 Vue disposes reactive effects, but external requests/listeners still need explicit
-cleanup. Clearing/unmounting invalidates handles before aborting; every completion,
-including finally, checks that it still owns the active request. A stale operation
-cannot reset a replacement request's pending state or append an answer.
+cleanup. Clear invalidates generation before aborting; unmount also cancels the
+public catalog request. Every completion, including finally, checks that it still
+owns the active request. A stale operation cannot reset a replacement request's
+pending state or append an answer.
 
 This is event-driven work, not a translation of React `useEffect` dependency
 patterns. See [Vue lifecycle](https://vuejs.org/guide/essentials/lifecycle.html),

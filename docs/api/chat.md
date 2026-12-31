@@ -194,7 +194,8 @@ removes the relay listener; caller abort clears its deadline immediately too.
 
 [useChat](../../src/features/chat/composables/useChat.ts) separately guards request
 identity before success/error and finally updates. Pending is derived from turn state. It invalidates handles
-before aborting on clear/disposal or catalog supersession. An aborted browser
+before aborting: Clear cancels generation only, disposal cancels both requests, and
+a new catalog load supersedes the previous one. An aborted browser
 request does **not** prove the provider stopped or consumed no quota.
 
 There are no automatic retries or retry-generation button. Phase 5 adds a Stop control

@@ -33,14 +33,26 @@ export function useSession() {
   function cookieMutation<T>(operation: () => Promise<T>): Promise<T> {
     const next = cookieQueue
       .catch(() => {})
-      .then(() => {
+      .then(async () => {
         if (isDisposed) throw new HttpError(0)
         if (typeof navigator !== 'undefined' && navigator.locks) {
-          return navigator.locks.request(
-            'health-beauty-auth-cookie',
-            { signal: cookieLifetime.signal },
-            operation,
-          )
+          const lockWaitController = new AbortController()
+          const lockWaitSignal = AbortSignal.any([cookieLifetime.signal, lockWaitController.signal])
+          const lockWaitTimeout = setTimeout(() => lockWaitController.abort(), 10_000)
+          try {
+            return await navigator.locks.request(
+              'health-beauty-auth-cookie',
+              { signal: lockWaitSignal },
+              () => {
+                // The granted write keeps the lock until its own HTTP operation settles.
+                clearTimeout(lockWaitTimeout)
+                if (lockWaitSignal.aborted) throw new HttpError(0)
+                return operation()
+              },
+            )
+          } finally {
+            clearTimeout(lockWaitTimeout)
+          }
         }
         return operation()
       })
