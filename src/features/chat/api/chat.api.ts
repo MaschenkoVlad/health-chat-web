@@ -1,3 +1,4 @@
+import { backendPath, HttpError } from '@/shared/api/http'
 import { createChatStreamParser, MAX_EVENT_BYTES, StreamProtocolError } from './sse-parser'
 import {
   MAX_ANSWER_LENGTH,
@@ -12,10 +13,15 @@ import {
 } from '../types'
 
 export const CATALOG_TIMEOUT_MS = 10_000
-// Retained against the documented Phase 4 60s total; recheck when Phase 5 handoff exists.
+// Backend Phase 5/6 handoff specifies a 60s AI deadline plus reviewed delivery.
 export const GENERATION_TIMEOUT_MS = 70_000
 
 const errorMessages: Record<ChatErrorKind, string> = {
+  unauthenticated:
+    'Your session expired. Recover the session, reload the chat, then send explicitly.',
+  forbidden: 'The browser request was rejected.',
+  not_found: 'This conversation is no longer available.',
+  conflict: 'The conversation changed. Reload and review before sending again.',
   invalid_request: 'The request was rejected. Check your message and refresh the model list.',
   rate_limit: 'The service rate or quota limit was reached. Wait before sending a new message.',
   provider_failure: 'The selected provider could not return a complete answer.',
@@ -42,11 +48,21 @@ export class ChatApiError extends Error {
 
 /** Normalize unexpected boundary failures without exposing their original message. */
 export function toChatError(error: unknown): ChatApiError {
+  if (error instanceof HttpError)
+    return error.status ? httpError(error.status) : new ChatApiError('network')
   return error instanceof ChatApiError ? error : new ChatApiError('unexpected')
 }
 
 function httpError(status: number): ChatApiError {
   switch (status) {
+    case 401:
+      return new ChatApiError('unauthenticated', status)
+    case 403:
+      return new ChatApiError('forbidden', status)
+    case 404:
+      return new ChatApiError('not_found', status)
+    case 409:
+      return new ChatApiError('conflict', status)
     case 400:
     case 413:
     case 406:
@@ -225,6 +241,29 @@ export async function streamMessage(
   signal: AbortSignal,
   onEvent: (event: ChatDeliveryEvent) => void,
 ): Promise<MessageResponse> {
+  return deliverMessage(
+    '/api/chat/message',
+    {
+      message: request.message,
+      modelId: request.modelId,
+      history: request.history?.map(({ role, content }) => ({ role, content })),
+    },
+    request.modelId,
+    signal,
+    onEvent,
+  )
+}
+
+/** Shared guest/private SSE transport. Private callers whitelist their own body fields. */
+export async function deliverMessage(
+  path: string,
+  body: object,
+  modelId: string,
+  signal: AbortSignal,
+  onEvent: (event: ChatDeliveryEvent) => void,
+  token?: string,
+): Promise<MessageResponse> {
+  if (path !== '/api/chat/message') backendPath(path)
   if (signal.aborted) throw new ChatApiError('aborted')
   const controller = new AbortController()
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
@@ -263,16 +302,18 @@ export async function streamMessage(
   })
 
   async function receive(): Promise<MessageResponse> {
-    const response = await fetch('/api/chat/message', {
+    const response = await fetch(path, {
       method: 'POST',
       cache: 'no-store',
       signal: controller.signal,
-      headers: { Accept: 'text/event-stream', 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message: request.message,
-        modelId: request.modelId,
-        history: request.history?.map(({ role, content }) => ({ role, content })),
-      }),
+      credentials: 'omit',
+      redirect: 'error',
+      headers: {
+        Accept: 'text/event-stream',
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(body),
     })
     // A non-cooperative fetch can resolve after the race has already settled.
     if (stopped) {
@@ -355,8 +396,7 @@ export async function streamMessage(
     }
     const parser = createChatStreamParser((event) => {
       if (stopped) return
-      if (event.type === 'start' && event.modelId !== request.modelId)
-        throw new StreamProtocolError()
+      if (event.type === 'start' && event.modelId !== modelId) throw new StreamProtocolError()
       if (event.type === 'start' || event.type === 'delta') onEvent(event)
     })
     while (!stopped) {

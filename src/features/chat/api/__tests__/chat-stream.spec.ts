@@ -32,6 +32,8 @@ describe('POST SSE boundary', () => {
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/api/chat/message', {
       method: 'POST',
       cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
       signal: expect.any(AbortSignal),
       headers: { Accept: 'text/event-stream', 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...request, history: [{ role: 'user', content: 'Prior' }] }),

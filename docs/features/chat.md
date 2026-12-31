@@ -1,11 +1,52 @@
-# Temporary guest streaming chat
+# Guest and saved streaming chat
 
 ## Purpose and status
 
-Phase 5 frontend implements the [POST SSE contract](../api/chat-streaming.md), preserving
-Phase 4 catalog, JSON API, bounded context and all four outcomes. One guest dialogue
-stays in memory. The local backend still has only a Phase 4 JSON handoff; SSE delivery
-and safety buffering have been tested with mocks, not a live provider.
+Phase 6 adds accounts and server-saved conversations to the Phase 5 reviewed
+[SSE contract](../api/chat-streaming.md). One guest dialogue stays in memory and
+is never uploaded on sign-in. The matching backend handoffs were inspected on
+2026-12-22; frontend verification uses mocked HTTP/streams, not live cookies or providers.
+
+## Accounts and saved conversation ownership
+
+[useSession](../../src/features/auth/useSession.ts) is instantiated once by the page.
+It owns a discriminated restoring/guest/authenticated/unavailable state and an
+in-memory token closure. [AccountPanel](../../src/features/auth/AccountPanel.vue)
+receives typed status/actions and owns form fields only. No private calls occur
+before identity resolves. Successful identity changes and logout clear chat data,
+drafts, pending work and summaries. Failed restoration offers retry or fresh guest mode.
+
+[useSavedChats](../../src/features/chat/composables/useSavedChats.ts) owns summaries,
+active summary/revision, pagination markers and CRUD/read lifetimes. It does not
+store a second turn collection: validated pages merge into useChat's sole display
+history through `replaceMessages`. This is a deliberate related-feature dependency
+on the [conversations API](../../src/features/conversations/conversations.api.ts).
+Auth remains independent; the page supplies an `Authorize` capability. The shared
+HTTP module owns only domain-independent destination/deadline/error mechanics.
+
+[ConversationPanel](../../src/features/conversations/ConversationPanel.vue) uses typed
+props/events for New, selection, rename, confirmed Delete and pagination. Loading
+does not create a blank server row. A fresh authenticated view opens the newest
+existing summary. List reloads preserve selection. Selection aborts the previous
+read and ignores late completion/finally. Older pages prepend unique stable IDs;
+MessageList measures before patching and adjusts scrollTop after `nextTick`.
+Older revisions cannot replace a newer active revision. Titles/user text remain
+plain text; saved assistant text uses the existing sanitized renderer and outcomes.
+
+Saved submissions snapshot revision, UUID, model and text before appending once.
+The account request contains no history; private context is assembled only by the
+backend. Success advances the revision once and reloads saved data. Stop/failure
+starts a separate authorized read matching clientTurnId. Missing results remain
+incomplete with manual reload and explicit local dismissal. Navigation is blocked
+until uncertain attempts are resolved/dismissed, keeping recovery IDs visible.
+No generation automatically retries. Logout is always available while generating.
+
+404 hides stale data and reloads the list; 409 loads the latest revision and asks
+for explicit review before retry; 401 uses session recovery without write replay;
+429 remains a quota/rate error. Transient failures retain valid data. A failed list
+refresh cannot remove a completed reply. See the full
+[session/API and recovery contract](../api/accounts-and-conversations.md) and
+[Vue learning note](../learning/accounts-and-async-cleanup.md).
 
 ## Public boundaries and state ownership
 
@@ -20,7 +61,7 @@ and safety buffering have been tested with mocks, not a live provider.
 | [API module](../../src/features/chat/api/chat.api.ts)                 | Native Fetch, response guards, safe typed errors and deadlines; no Vue dependency.                                                                                                                                            |
 | [Types](../../src/features/chat/types.ts)                             | Discriminated message/turn/outcome types, safe errors, catalog and metadata-free context DTOs.                                                                                                                                |
 
-There is no store, global context, duplicate writable history or persistence. Read-only
+There is no global store, global context, duplicate writable history or browser persistence. Read-only
 exposure discourages mutations outside actions; props do not authorize nested object
 mutation. Only input and model selection have explicit two-way component bindings.
 
@@ -59,8 +100,8 @@ returns focus through its narrow exposed method (the textarea stays mounted). An
 model loading and failures never refocus it. MessageList is a keyboard-focusable scroll
 region. A post-flush watcher follows new text only when the reader was within 64 px of
 the bottom; scrolling upward preserves position. Scrolling is immediate, with no smooth
-animation, also respecting reduced-motion preferences. The watcher is an actual DOM
-effect; there is no extra nextTick or deep watcher.
+animation, also respecting reduced-motion preferences. The post-flush watcher handles new delivery; a separate pre-flush watcher plus
+nextTick preserves the viewport when saved history is prepended. Neither is deep.
 
 ## Context and turn representation
 
@@ -101,13 +142,13 @@ The UI truthfully waits during backend review, with no fabricated progress/token
 fake HTTP responses. Runtime code never imports it, and `/error` has no special
 meaning in the real application. There is no user-selectable mock mode.
 
-No accounts, multiple chats, unbounded model context, offline app shell or saved data
-is implemented. No virtualization is introduced. Offline events
+Accounts and multiple saved chats are implemented; unbounded model context,
+browser persistence and an offline app shell are not. No virtualization is introduced. Offline events
 show a hint; generation requires connectivity. The document grows with messages.
 
 ## Manual smoke test (requires separate authorization for inference)
 
-1. First obtain/verify the matching Phase 5 backend handoff, then start that backend and this frontend as described in the [README](../../README.md).
+1. Configure the matching backend account/database setup, then start that backend and this frontend as described in the [README](../../README.md).
    Confirm catalog loading/empty/error behavior without submitting a message.
 2. Only after explicit developer authorization and available non-paid quota, select
    each configured provider in turn. Use synthetic “What is niacinamide?” then
@@ -159,3 +200,18 @@ See [fundamentals](../learning/vue-fundamentals.md),
 [component communication](../learning/vue-component-communication.md),
 [composables](../learning/vue-composables.md) and
 [reactivity and effects](../learning/vue-reactivity.md).
+
+## Phase 6 verification
+
+[Session tests](../../src/features/auth/__tests__/useSession.spec.ts) cover restore,
+shared refresh, bounded replay, account change, late login/refresh and logout failure.
+[Form tests](../../src/features/auth/__tests__/AccountPanel.spec.ts) cover focus,
+Unicode limits, secret clearing and payload shape.
+[Saved boundary tests](../../src/features/conversations/__tests__/conversations.api.spec.ts)
+reject malformed/duplicate/unordered pages and unsafe destinations.
+[Page tests](../../src/pages/__tests__/saved-conversations.spec.ts) cover guest-to-account
+transition, CRUD, revisions, outcomes, Stop/EOF/deadline reconciliation, paging,
+competing selection, scroll anchoring, late logout and distinct HTTP errors.
+All use synthetic fixtures. jsdom scroll assertions use explicit element geometry;
+they do not prove real-browser layout, native IME or screen-reader behavior.
+See the README for actual command results and remaining integration limits.

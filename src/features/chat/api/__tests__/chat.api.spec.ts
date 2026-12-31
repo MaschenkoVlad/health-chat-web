@@ -130,7 +130,7 @@ describe('Chat REST boundary', () => {
     [503, 'unavailable'],
     [504, 'provider_timeout'],
     [500, 'http'],
-    [404, 'http'],
+    [404, 'not_found'],
   ])('maps HTTP %i before parsing a success body', async (status, kind) => {
     const response = new Response('secret upstream error: not JSON', { status: Number(status) })
     const parse = vi.spyOn(response, 'json')

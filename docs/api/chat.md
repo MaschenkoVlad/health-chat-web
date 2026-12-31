@@ -2,8 +2,9 @@
 
 This document retains the Phase 4 JSON/catalog contract. Phase 5 UI requests opt into
 [SSE with Accept: text/event-stream](chat-streaming.md); `sendMessage` and its JSON parser
-remain available for existing callers. Phase 4 handoff verification below does not verify
-the missing Phase 5 backend implementation.
+remain available for existing callers. The Phase 5/6 handoffs were also inspected
+on 2026-12-22; see [accounts and conversations](accounts-and-conversations.md).
+Live integration remains unverified.
 
 ## Status and routing
 

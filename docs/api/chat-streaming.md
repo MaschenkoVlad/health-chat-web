@@ -2,20 +2,18 @@
 
 ## Status and integration boundary
 
-Phase 5 frontend implements the contract supplied in the task, alongside the unchanged
-[Phase 4 JSON/catalog API](chat.md). On 2026-12-19 the separate local backend had only
-Phase 4 documentation, explicitly JSON-only; `docs/api/chat-streaming.md` was absent.
-**Live SSE compatibility, review timing and delivery buffering are unverified.** No
-provider requests were made. Tests use deterministic Fetch/ReadableStream fixtures.
-The described SSE behavior is the agreed target, not an observation of that backend.
-A JSON-only backend response is rejected; there is no downgrade or mock fallback.
+Phase 5/6 frontend implements the [JSON/catalog API](chat.md) and reviewed SSE.
+The separate backend's `docs/api/chat-streaming.md` was inspected on 2026-12-22;
+it now matches this protocol. This supersedes the missing-handoff limitation
+recorded at the Phase 5 checkpoint. **Live review timing, proxy buffering and
+provider behavior remain unverified.** Tests use deterministic Fetch/stream fixtures.
+The UI requests SSE explicitly and rejects an unexpected JSON success response.
 
-The frontend retains 70 seconds for generation against the inspected Phase 4 default
-60-second whole-turn deadline, and 10 seconds for the catalog. Confirm the Phase 5
-whole-turn deadline (including review and delivery) and proxy timeouts before live
-integration; 70 seconds is provisional until that handoff exists. No backend code
-was changed. Deploying this frontend against the inspected JSON-only backend will
-make chat sends fail safely until the matching backend contract is available.
+The handoff specifies a 60-second AI deadline and a 70-second frontend total
+request deadline covering reviewed delivery. Catalog loading retains 10 seconds.
+No backend code was changed. Private saved messages use the same parser and timing;
+see [the account payload and commit/recovery contract](accounts-and-conversations.md).
+Guest and private bodies are built separately; no private history enters a body.
 
 ## Request
 
@@ -40,7 +38,7 @@ Content-Type: application/json
 
 Aliases are opaque backend IDs. Body limits and pair selection remain in the
 [JSON contract](chat.md): current message 2,000 UTF-16 units; answer 8,000; at most
-4 completed successful answer pairs and 24,000 prior-content units. Both serializers
+4 completed successful answer pairs and 24,000 prior-content units. Both guest serializers
 whitelist current message, alias and nested role/content only. No local IDs, outcome,
 labels, timestamps, provider IDs, prompts or hidden classifications are sent.
 Selection alone causes no request. There is no retry or provider fallback.

@@ -2,32 +2,34 @@
 
 An educational Vue frontend for general health, skincare, beauty, nutrition, sleep and wellbeing information. The backend is a separate NestJS repository.
 
-## Current scope: Phase 5 frontend
+## Current scope: Phase 6 frontend
 
-One temporary guest chat uses the backend model catalog and POST SSE contract.
-Each explicit send includes the current trimmed message, selected opaque alias and
-up to four complete successful answer pairs (24,000 UTF-16 prior-content units).
-Failed, pending, cancelled and non-answer turns stay visible but never enter context.
-Guest dialogue stays in memory; Clear/reload removes it. Switching models sends nothing
-until the next explicit Send, which shares eligible context with that selected provider.
+One page supports a temporary guest chat and server-saved account conversations.
+Guests keep the existing catalog, bounded context and reviewed POST SSE flow;
+refresh/Clear removes their in-memory content. Signing in never uploads it.
+Registration/sign-in, initial session restoration, explicit logout and a compact
+saved-chat list are implemented. Signed-in users create, reopen, rename, delete
+and page through their own conversations without generating new answers merely
+by navigating. No router, global store or new dependency was added.
 
-The UI waits while the backend prepares/reviews output, then displays reviewed delivery.
-Stop aborts browser work and preserves partial text as incomplete; provider processing
-may continue and another send can consume quota. No automatic retry/fallback exists.
-Assistant Markdown is sanitized; user text remains plain text. Input/IME behavior and
-2,000-unit raw draft limits remain unchanged. Auto-scroll follows only near the bottom.
+A page-owned session keeps the access token in a closure; the browser manages the
+HttpOnly refresh cookie. Private requests send a UUID and expected revision, never
+client history. One shared parser and sanitized Markdown renderer serve guest and
+saved replies. Stop may race with a server commit: the UI reloads saved data by
+clientTurnId, retains unresolved attempts visibly, and never retries generation.
+Guest Clear and confirmed server Delete remain separate actions.
 
-**Integration limitation:** the inspected separate backend still documents Phase 4
-JSON-only behavior; its Phase 5 streaming handoff is absent. This frontend follows the
-SSE contract supplied in the task and rejects JSON responses for streaming requests.
-Live SSE/provider behavior has not been verified; no provider calls were made.
-The JSON API parser and catalog behavior remain available for existing callers/tests.
+The separate backend's Phase 6 auth/conversation and Phase 5 streaming handoffs
+were inspected read-only on 2026-12-22 and match the implemented contracts, including
+explicit null pagination markers. **Live browser cookies, proxy/CORS, database and
+provider behavior remain unverified here.** All new transport tests use synthetic
+fixtures. No backend files, real health data or providers were used.
 
-There are no accounts, persistence, multiple chats or offline app shell. Use synthetic
-examples only; the app provides general information, not diagnosis or treatment.
-See [chat behavior](docs/features/chat.md), [SSE contract](docs/api/chat-streaming.md),
-[streaming learning guide](docs/learning/sse-and-fetch-streams.md) and
-[Markdown security](docs/learning/markdown-security.md).
+There is no local persistence, offline app shell, queued send or guest migration.
+The app supplies general information, not diagnosis or treatment. See
+[chat behavior](docs/features/chat.md), [account API/setup](docs/api/accounts-and-conversations.md),
+[SSE contract](docs/api/chat-streaming.md) and
+[Vue accounts and cleanup](docs/learning/accounts-and-async-cleanup.md).
 
 ## Prerequisites and setup
 
@@ -59,7 +61,7 @@ cp -n .env.example .env
 npm run start:dev
 ```
 
-Before starting, fill the backend's local `.env` according to its Phase 4 instructions
+Before starting, fill the backend's local `.env` according to its current account/database and provider instructions
 with an enabled provider and valid server-side configuration. Keep keys there, never
 in this frontend or a `VITE_*` variable. If `.env` already exists, preserve it. The
 frontend needs no env file. Do not submit real personal health data for development.
@@ -76,7 +78,7 @@ only for local bundle inspection unless an external proxy is provided.
 
 The backend's inspected Phase 4 default is a 60-second total turn deadline. The
 frontend retains 70 seconds for generation and 10 seconds for catalog loading.
-Confirm the Phase 5 whole-turn deadline before using SSE live. The production reverse
+The inspected Phase 5/6 handoff retains that budget. The production reverse
 proxy must forward streaming responses without response buffering and allow sufficient
 idle/total time for the backend's initial review delay. This hosting configuration is
 not supplied by `dist/` and has not been verified here.
@@ -153,6 +155,14 @@ RAF batching. The 100-delta batching test proves one scheduled frame and exact f
 text; no browser performance speedup is claimed. No browser layout, native OS IME,
 screen-reader or live backend/provider session was performed in this phase.
 
+Phase 6 frontend verification (2026-12-22): **306 tests in 14 files** passed on
+Node 26.13.1 / npm 11.20.0, along with type checking, ESLint, formatting and the
+production build. The Phase 5 checks remain. New synthetic HTTP/stream tests cover
+session restoration/rotation, bounded GET replay, forms, guest/account isolation,
+CRUD/paging, late responses, Stop/EOF/deadline reconciliation and saved Markdown.
+No browser-cookie, real multi-tab, database, layout, native IME, screen-reader or
+live provider verification was performed. No dependencies or backend files changed.
+
 Formatting deliberately excludes contributor-owned `AGENTS.md` files and [documentation guidelines](docs/agent/documentation-guidelines.md) so routine formatting preserves their contents.
 
 ## Foundation and compatibility
@@ -194,7 +204,9 @@ On macOS, npm 11.20 may report that the optional `fsevents` installation script 
 - [Agent instructions](AGENTS.md)
 - [Documentation guidelines](docs/agent/documentation-guidelines.md)
 - [Architecture overview](docs/architecture/overview.md)
-- [Temporary guest chat](docs/features/chat.md)
+- [Guest and saved chat](docs/features/chat.md)
+- [Accounts and conversations API](docs/api/accounts-and-conversations.md)
+- [Vue forms, session ownership and cleanup](docs/learning/accounts-and-async-cleanup.md)
 - [Chat REST contract](docs/api/chat.md)
 - [POST SSE contract](docs/api/chat-streaming.md)
 - [Fetch streams and cancellation](docs/learning/sse-and-fetch-streams.md)
@@ -205,6 +217,7 @@ On macOS, npm 11.20 may report that the optional `fsevents` installation script 
 - [Vue reactivity, watchers and request snapshots](docs/learning/vue-reactivity.md)
 - [Conversation context and guardrail outcomes](docs/learning/conversation-context.md)
 
-The next learning step is the UTF-8 → SSE → reactive buffer → sanitized Markdown exercise
-in the streaming guide. Backend Phase 5 integration needs its matching handoff and
-separate authorization for inference. Accounts, persistence and PWA remain later phases.
+The next learning step is the late-response-after-logout exercise in the
+[account learning note](docs/learning/accounts-and-async-cleanup.md). Routing and
+global stores belong to the next requested phase; local persistence and PWA remain
+later work. Live inference is not part of frontend fixture verification.

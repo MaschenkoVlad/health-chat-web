@@ -4,6 +4,7 @@ import { buildConversationContext } from '../conversation-context'
 import {
   MAX_MESSAGE_LENGTH,
   type ChatApi,
+  type ChatOptions,
   type ChatMessage,
   type ModelCatalog,
   type TurnResult,
@@ -11,12 +12,12 @@ import {
 } from '../types'
 
 /**
- * One memory-only guest conversation per invocation, called synchronously in setup.
+ * One memory-only display history per invocation (guest or selected saved chat), called synchronously in setup.
  * Owns catalog/generation lifetimes independently; disposal invalidates before aborting.
  * Only draft and selectedModelId are writable by the page; other state changes via actions.
  * @see docs/learning/vue-composables.md
  */
-export function useChat(api: ChatApi = chatApi) {
+export function useChat(api: ChatApi = chatApi, options: ChatOptions = {}) {
   const draft = ref('')
   const messages = ref<ChatMessage[]>([])
   const catalog = ref<ModelCatalog | null>(null)
@@ -41,7 +42,9 @@ export function useChat(api: ChatApi = chatApi) {
   })
   const isEmpty = computed(() => messages.value.length === 0)
   const canClear = computed(() => !isEmpty.value || draft.value.length > 0)
-  const context = computed(() => buildConversationContext(messages.value))
+  const context = computed(() =>
+    options.useGuestContext?.() === false ? [] : buildConversationContext(messages.value),
+  )
   const contextPairCount = computed(() => context.value.length / 2)
 
   const models = computed(() => catalog.value?.models ?? [])
@@ -54,6 +57,7 @@ export function useChat(api: ChatApi = chatApi) {
   )
   const canSend = computed(
     () =>
+      (options.canSend?.() ?? true) &&
       canUseModel.value &&
       !isPending.value &&
       draft.value.trim().length > 0 &&
@@ -62,11 +66,11 @@ export function useChat(api: ChatApi = chatApi) {
 
   let catalogRequest: AbortController | undefined
   let generationRequest: { controller: AbortController; stop: () => void } | undefined
-  let disposed = false
+  let isDisposed = false
 
   /** Refresh manually; preserve a still-configured selection, otherwise use the valid default. */
   async function loadModels() {
-    if (disposed || isPending.value) return
+    if (isDisposed || isPending.value) return
     const previous = catalogRequest
     const request = new AbortController()
     catalogRequest = request
@@ -99,12 +103,14 @@ export function useChat(api: ChatApi = chatApi) {
    */
   async function sendMessage() {
     const model = selectedModel.value
-    if (disposed || !canSend.value || !model) return
+    if (isDisposed || !canSend.value || !model) return
     const message = draft.value.trim()
     const modelId = model.id
     const modelLabel = model.label
     const history = context.value.map(({ role, content }) => ({ role, content }))
     const turnId = crypto.randomUUID()
+    const submission = options.submission?.({ message, modelId, history }, turnId)
+    if (options.submission && !submission) return
     const controller = new AbortController()
     let text = ''
     let cancelFrame: (() => void) | undefined
@@ -173,37 +179,42 @@ export function useChat(api: ChatApi = chatApi) {
       finish({ status: 'cancelled' })
       generationRequest = undefined
       controller.abort()
+      submission?.settled(false)
     }
+    let completed = false
     try {
-      const response = await api.streamMessage(
-        { message, modelId, history },
-        controller.signal,
-        (event) => {
-          if (generationRequest !== request || controller.signal.aborted) return
-          const assistant = messages.value[assistantIndex]
-          if (assistant?.role !== 'assistant' || assistant.turnId !== turnId) return
-          if (event.type === 'start') {
-            messages.value[assistantIndex] = {
-              ...assistant,
-              status: 'delivering',
-              outcome: undefined,
-            }
-          } else {
-            text += event.text
-            scheduleFlush()
+      const deliver =
+        submission?.send ??
+        ((signal, onEvent) => api.streamMessage({ message, modelId, history }, signal, onEvent))
+      const response = await deliver(controller.signal, (event) => {
+        if (generationRequest !== request || controller.signal.aborted) return
+        const assistant = messages.value[assistantIndex]
+        if (assistant?.role !== 'assistant' || assistant.turnId !== turnId) return
+        if (event.type === 'start') {
+          messages.value[assistantIndex] = {
+            ...assistant,
+            status: 'delivering',
+            outcome: undefined,
           }
-        },
-      )
+        } else {
+          text += event.text
+          scheduleFlush()
+        }
+      })
       if (generationRequest !== request) return
       text = response.answer
       finish({ status: 'completed' }, response.outcome)
+      completed = true
     } catch (failure) {
       if (generationRequest !== request) return
       const error = toChatError(failure)
       finish(error.kind === 'aborted' ? { status: 'cancelled' } : { status: 'failed', error })
     } finally {
       cancelFrame?.()
-      if (generationRequest === request) generationRequest = undefined
+      if (generationRequest === request) {
+        generationRequest = undefined
+        submission?.settled(completed)
+      }
     }
   }
 
@@ -221,7 +232,7 @@ export function useChat(api: ChatApi = chatApi) {
 
   /** Clear dialogue and invalidate both requests; keep the last catalog/selection for reuse. */
   function clearChat() {
-    if (disposed) return
+    if (isDisposed) return
     cancelRequests()
     messages.value = []
     draft.value = ''
@@ -239,7 +250,7 @@ export function useChat(api: ChatApi = chatApi) {
     void loadModels()
   })
   onScopeDispose(() => {
-    disposed = true
+    isDisposed = true
     cancelRequests()
     window.removeEventListener('online', updateConnectivityHint)
     window.removeEventListener('offline', updateConnectivityHint)
@@ -268,5 +279,9 @@ export function useChat(api: ChatApi = chatApi) {
     sendMessage,
     clearChat,
     stopGeneration,
+    /** Saved-chat coordinator merges validated pages here; this remains the only message owner. */
+    replaceMessages(next: readonly ChatMessage[]) {
+      if (!isPending.value) messages.value = [...next]
+    },
   }
 }

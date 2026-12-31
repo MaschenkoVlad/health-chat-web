@@ -83,7 +83,7 @@ describe('Guest REST chat', () => {
     expect(wrapper.get('.catalog-status').text()).toContain('Loading models')
     expect(wrapper.get<HTMLSelectElement>('select').element.disabled).toBe(true)
     await wrapper.get('form').trigger('submit')
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
     response.resolve(Response.json(catalog))
     await flushPromises()
     expect(wrapper.get('select').element.value).toBe('opaque-groq')
@@ -91,7 +91,7 @@ describe('Guest REST chat', () => {
     fetchMock.mockResolvedValueOnce(streamResponse('Synthetic answer.', 'answer', 'opaque-gemini'))
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(fetchMock.mock.calls[1]?.[1]?.body).toBe(
+    expect(fetchMock.mock.calls[2]?.[1]?.body).toBe(
       JSON.stringify({
         message: 'synthetic question',
         modelId: 'opaque-gemini',
@@ -103,7 +103,7 @@ describe('Guest REST chat', () => {
     expect(wrapper.text()).toContain('Uses up to 4 recent successful exchanges')
     await wrapper.get('textarea').setValue('next synthetic question')
     await wrapper.get('form').trigger('submit')
-    expect(fetchMock.mock.calls[2]?.[1]?.body).toBe(
+    expect(fetchMock.mock.calls[3]?.[1]?.body).toBe(
       JSON.stringify({
         message: 'next synthetic question',
         modelId: 'opaque-gemini',
@@ -142,7 +142,7 @@ describe('Guest REST chat', () => {
       await wrapper.get('textarea').setValue('synthetic example')
       await wrapper.get('form').trigger('submit')
       await vi.advanceTimersByTimeAsync(60_000)
-      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
       await wrapper.get('.catalog-button').trigger('click')
       await flushPromises()
       expect(wrapper.get('select').element.value).toBe('opaque-groq')
@@ -182,7 +182,7 @@ describe('Guest REST chat', () => {
     expect(wrapper.get('select').element.value).toBe('opaque-gemini')
     expect(wrapper.findAll('.message')).toHaveLength(2)
     await vi.advanceTimersByTimeAsync(60_000)
-    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(fetch).toHaveBeenCalledTimes(3)
     expect(wrapper.findAll('.message')).toHaveLength(2)
   })
 
@@ -197,7 +197,7 @@ describe('Guest REST chat', () => {
     window.dispatchEvent(new Event('online'))
     await flushPromises()
     expect(wrapper.find('.offline-note').exists()).toBe(false)
-    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(fetch).toHaveBeenCalledTimes(2)
   })
   it.each(['', ' \n\t ', 'a'.repeat(2_001), ` ${'a'.repeat(2_000)}`])(
     'rejects invalid draft %# without clearing it',
@@ -503,7 +503,7 @@ describe('Stop control', () => {
       expect(wrapper.get('select').element.disabled).toBe(false)
       expect(wrapper.get<HTMLButtonElement>('button[type=submit]').element.disabled).toBe(false)
       expect(wrapper.text()).toContain('0 exchange(s) available')
-      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(fetch).toHaveBeenCalledTimes(3)
     },
   )
 })
