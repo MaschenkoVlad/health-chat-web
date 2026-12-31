@@ -97,9 +97,10 @@ and request identity. Phase 2's mock is now a test fixture only.
 
 `onScopeDispose` is registered synchronously during the composable's setup call.
 Vue disposes reactive effects, but external requests/listeners still need explicit
-cleanup. Clearing/unmounting invalidates handles before aborting; every completion,
-including finally, checks that it still owns the active request. A stale operation
-cannot reset a replacement request's pending state or append an answer.
+cleanup. Clear invalidates generation before aborting; unmount also cancels the
+public catalog request. Every completion, including finally, checks that it still
+owns the active request. A stale operation cannot reset a replacement request's
+pending state or append an answer.
 
 This is event-driven work, not a translation of React `useEffect` dependency
 patterns. See [Vue lifecycle](https://vuejs.org/guide/essentials/lifecycle.html),
@@ -203,7 +204,7 @@ The `@/` alias appears in both [Vite configuration](../../vite.config.ts) and [T
 1. Add a `remainingCharacters` computed display next to the existing count. Derive it from the limit and character count, without a watcher or extra writable ref. At 1,995 units it should show 5 remaining; at 2,001 it should clearly show 1 over the limit and keep Send disabled.
 2. Explain why `canSend` should be computed rather than copied into a ref by a watcher. Trace whitespace → valid draft → pending → failure. Identify every source the watcher would need and the duplicated-state/timing problems it would introduce. Expected conclusion: eligibility is derived data, not a side effect.
 
-Continue with [component communication](vue-component-communication.md) and [composables](vue-composables.md), now implemented in Phase 3. See the implemented [SSE guide](sse-and-fetch-streams.md); accounts and persistence remain later tasks.
+Continue with [component communication](vue-component-communication.md) and [composables](vue-composables.md), now implemented in Phase 3. See the implemented [SSE guide](sse-and-fetch-streams.md); see [account forms and cleanup](accounts-and-async-cleanup.md) for implemented Phase 6. Browser persistence remains a later task.
 
 ## References
 

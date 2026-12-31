@@ -42,6 +42,7 @@ export const catalog: ModelCatalog = {
 /** Tests alone adapt the retained Phase 2 deterministic fixture to the real HTTP boundary. */
 export function createMockFetch() {
   return vi.fn<typeof fetch>().mockImplementation(async (path, init) => {
+    if (path === '/api/auth/refresh') return new Response(null, { status: 401 })
     if (path === '/api/chat/models') return Response.json(catalog)
     if (path !== '/api/chat/message' || typeof init?.body !== 'string' || !init.signal) {
       throw new Error('Unexpected test request')

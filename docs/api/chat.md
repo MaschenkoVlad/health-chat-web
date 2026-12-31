@@ -2,8 +2,9 @@
 
 This document retains the Phase 4 JSON/catalog contract. Phase 5 UI requests opt into
 [SSE with Accept: text/event-stream](chat-streaming.md); `sendMessage` and its JSON parser
-remain available for existing callers. Phase 4 handoff verification below does not verify
-the missing Phase 5 backend implementation.
+remain available for existing callers. The Phase 5/6 handoffs were also inspected
+on 2026-12-22; see [accounts and conversations](accounts-and-conversations.md).
+Live integration remains unverified.
 
 ## Status and routing
 
@@ -193,7 +194,8 @@ removes the relay listener; caller abort clears its deadline immediately too.
 
 [useChat](../../src/features/chat/composables/useChat.ts) separately guards request
 identity before success/error and finally updates. Pending is derived from turn state. It invalidates handles
-before aborting on clear/disposal or catalog supersession. An aborted browser
+before aborting: Clear cancels generation only, disposal cancels both requests, and
+a new catalog load supersedes the previous one. An aborted browser
 request does **not** prove the provider stopped or consumed no quota.
 
 There are no automatic retries or retry-generation button. Phase 5 adds a Stop control

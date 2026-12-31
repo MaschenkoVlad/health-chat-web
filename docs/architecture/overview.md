@@ -1,9 +1,9 @@
 # Architecture overview
 
-## Implemented through Phase 5 frontend
+## Implemented through Phase 6 frontend
 
-This Vue 3 / TypeScript SPA has one temporary guest chat using a bounded multi-turn NestJS
-REST/catalog and POST SSE contract. Plain/scoped CSS, Vite, ESLint, Prettier, Vitest and Vue Test Utils remain
+This Vue 3 / TypeScript SPA has one temporary guest chat and authenticated server-saved
+conversations using NestJS REST and reviewed POST SSE. Plain/scoped CSS, Vite, ESLint, Prettier, Vitest and Vue Test Utils remain
 unchanged. No router or global store was introduced. Markdown-it and DOMPurify own the Markdown trust boundary.
 
 ```text
@@ -25,6 +25,10 @@ src/
     api/sse-parser.ts           Incremental UTF-8/SSE and protocol validation
     api/chat.api.ts             Fetch, runtime guards, deadlines, safe errors
     mocks/mock-reply.ts         Retained Phase 2 fixture; tests only
+    composables/useSavedChats.ts Active summary, paging, CRUD and delivery reconciliation
+  features/auth/                Session owner, cookie boundary and typed account form
+  features/conversations/       Validated saved DTOs/API and list/rename/delete panel
+  shared/api/http.ts            Fixed backend destination, deadlines, safe HTTP errors
 ```
 
 [index.html](../../index.html) loads [main.ts](../../src/main.ts), which mounts
@@ -35,7 +39,7 @@ MessageBubble for each message. See the [component diagram](../learning/vue-comp
 ## Ownership and dependency direction
 
 **app → pages → features → shared** remains the allowed direction. The shared layer
-is not created because there is no independent shared consumer yet. Feature modules
+now holds HTTP mechanics used by auth and conversation APIs. Feature modules
 never import the page/app; the frontend never imports backend source.
 
 [useChat](../../src/features/chat/composables/useChat.ts) owns draft, display history,
@@ -101,15 +105,15 @@ to its separate repository. Live integration has not been verified.
 Guest history stays in memory and disappears on clear/reload. On each explicit
 send, bounded previous exchanges go to the selected provider through the backend,
 including after a model switch. Selecting alone does not transfer dialogue.
-Non-answer and failed turns stay visible but are excluded whole from later context. No persistence, account migration, remote history database, offline app shell or model
-SDK belongs to this phase. The backend owns provider access and safety policy;
+Non-answer and failed guest turns stay visible but are excluded whole from later context.
+Accounts use server-owned history and context. Guest migration, browser persistence,
+an offline app shell and model SDKs are not introduced. The backend owns provider access and safety policy;
 frontend display rules do not guarantee medically safe answers.
 
 ## Streaming boundaries and remaining integration
 
-The [SSE contract](../api/chat-streaming.md) comes from the Phase 5 task. Local backend
-inspection on 2026-12-19 found only Phase 4 JSON docs, so live SSE compatibility remains
-unverified. Requests are never silently downgraded. The parser is Vue-independent;
+The [SSE contract](../api/chat-streaming.md) matches the backend handoff inspected
+on 2026-12-22; live SSE compatibility still remains unverified. Requests are never silently downgraded. The parser is Vue-independent;
 callbacks carry validated delivery events. The composable owns request identity and a
 non-reactive text buffer, while the assistant record owns rendered partial/final text.
 Only completed answer pairs enter context. See [streaming](../learning/sse-and-fetch-streams.md)
@@ -118,7 +122,7 @@ and [Markdown security](../learning/markdown-security.md) for the trust and life
 ## Later work, not implemented
 
 Router,
-Pinia, remote caching, signed-in history, local persistence, PWA and synchronization
+Pinia, remote caching, local persistence, PWA and synchronization
 remain later tasks. This structure does not pre-create those modules.
 
 See [fundamentals](../learning/vue-fundamentals.md),
@@ -126,3 +130,21 @@ See [fundamentals](../learning/vue-fundamentals.md),
 [composables](../learning/vue-composables.md),
 [reactivity](../learning/vue-reactivity.md),
 [conversation context](../learning/conversation-context.md) and the [README](../../README.md).
+
+## Phase 6 session and saved-data boundary
+
+The page owns one [session](../../src/features/auth/useSession.ts), one useChat and
+one [saved coordinator](../../src/features/chat/composables/useSavedChats.ts).
+The coordinator's dependency on the conversations API expresses related chat
+behavior; neither imports auth. The page passes the session's narrow authorization
+capability. The token remains inside a closure. Changes to `sessionVersion` invalidate all
+private UI and work on logout/account change. Cookie mutation coordination is
+separate from cancellable bearer requests.
+
+The coordinator owns active summary/revision and markers; useChat remains the sole
+writable displayed-message owner. Private context is not rebuilt from displayed
+pages. Account send snapshots use a different body builder, then reuse the existing
+SSE parser, batching and sanitized renderer. Only protected GET may replay once;
+writes never do. No persistence or new dependency was introduced in the frontend.
+See [API/session contracts](../api/accounts-and-conversations.md) and
+[learning note](../learning/accounts-and-async-cleanup.md).

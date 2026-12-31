@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useTemplateRef, watch, type VNode } from 'vue'
+import { nextTick, useTemplateRef, watch, type VNode } from 'vue'
 import type { ChatMessage } from '../types'
 import MessageBubble from './MessageBubble.vue'
 
@@ -12,6 +12,31 @@ function trackScroll() {
   const element = viewport.value
   if (element) nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight <= 64
 }
+// Capture the old DOM before a prepend; restore the same visible content after patching.
+let preserving = false
+watch(
+  () => props.messages[0]?.id,
+  (first, previous, onCleanup) => {
+    if (!previous || first === previous || !props.messages.some((m) => m.id === previous)) return
+    const element = viewport.value
+    if (!element) return
+    const height = element.scrollHeight
+    const top = element.scrollTop
+    preserving = true
+    let current = true
+    onCleanup(() => {
+      current = false
+      preserving = false
+    })
+    void nextTick(() => {
+      if (current) {
+        element.scrollTop = top + element.scrollHeight - height
+        preserving = false
+      }
+    })
+  },
+  { flush: 'pre' },
+)
 // Actual DOM timing requirement: measure only after Vue patches the displayed text.
 watch(
   () =>
@@ -21,7 +46,7 @@ watch(
     ]),
   () => {
     const element = viewport.value
-    if (element && nearBottom) element.scrollTop = element.scrollHeight
+    if (element && nearBottom && !preserving) element.scrollTop = element.scrollHeight
   },
   { flush: 'post' },
 )

@@ -77,6 +77,9 @@ blocked during generation, but the separation also keeps their cleanup and statu
 unambiguous. A new catalog request invalidates and aborts the previous one. The
 last valid selection survives a refresh if still present; otherwise the validated
 default replaces it. A malformed response never silently selects the first entry.
+Clearing dialogue, restoring identity and selecting a saved chat leave that public
+catalog request running. These operations reset conversation state within the same
+page instance; they do not end the page-owned catalog's lifetime.
 
 Generation acceptance is synchronous before the first await, so a second submit
 cannot slip through while Vue is waiting to patch disabled controls. The captured
@@ -87,7 +90,8 @@ updates cannot change the captured request.
 The assistant's label is also captured, rather than read from a later selection.
 
 Success, catch and finally all compare the operation's request object with the active
-handle. Clear/disposal sets that handle to undefined **before** aborting. Aborting
+handle. Clear invalidates the generation handle; disposal also invalidates the catalog
+handle. Both invalidate **before** aborting the affected request. Aborting
 alone is insufficient: a continuation may already be queued, or a fake transport
 may ignore the signal. Identity guards prevent late text/errors and prevent an old
 finally block from clearing a newer operation's request handle. Pending is computed
@@ -105,8 +109,9 @@ The user record retains a failed result after failure. The UI shows its local sa
 error beside that record, preserves older failures on later sends, keeps the
 next draft and permits a fresh submission. There is no automatic retry, provider
 fallback or exactly-once promise. Clear removes the visual dialogue and invalidates
-pending catalog/generation work; it retains the last catalog to avoid unnecessarily
-reloading metadata. If no catalog was loaded, use the explicit Load models action.
+pending generation work. It retains the last catalog and any pending catalog load,
+including normal success, error and deadline handling. A failed catalog request
+still needs the explicit Retry models action.
 
 No watcher is necessary inside useChat for this event-driven flow; MessageList has a
 post-flush DOM watcher for conditional scrolling. Watchers remain appropriate

@@ -35,6 +35,10 @@ export interface MessageRequest {
 
 /** Safe error categories shared by transport and turn state. */
 export type ChatErrorKind =
+  | 'unauthenticated'
+  | 'forbidden'
+  | 'not_found'
+  | 'conflict'
   | 'invalid_request'
   | 'rate_limit'
   | 'provider_failure'
@@ -62,6 +66,7 @@ export type TurnResult =
   | { readonly status: 'cancelled' }
 
 interface MessageBase {
+  readonly sequence?: number
   readonly id: string
   readonly turnId: string
   readonly content: string
@@ -114,3 +119,14 @@ export const MAX_MESSAGE_LENGTH = 2_000
 export const MAX_ANSWER_LENGTH = 8_000
 export const MAX_HISTORY_PAIRS = 4
 export const MAX_HISTORY_LENGTH = 24_000
+
+/** Snapshot built before appending a pending turn; no writable history is shared. */
+export interface ChatSubmission {
+  send(signal: AbortSignal, onEvent: (event: ChatDeliveryEvent) => void): Promise<MessageResponse>
+  settled(completed: boolean): void
+}
+export interface ChatOptions {
+  useGuestContext?: () => boolean
+  canSend?: () => boolean
+  submission?: (request: MessageRequest, turnId: string) => ChatSubmission | undefined
+}

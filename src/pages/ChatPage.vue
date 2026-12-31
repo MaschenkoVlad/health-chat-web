@@ -1,12 +1,68 @@
 <script setup lang="ts">
-import { useTemplateRef } from 'vue'
+import { computed, useTemplateRef, watch } from 'vue'
+import { useSession } from '@/features/auth/useSession'
+import AccountPanel from '@/features/auth/AccountPanel.vue'
+import ConversationPanel from '@/features/conversations/ConversationPanel.vue'
+import { useSavedChats } from '@/features/chat/composables/useSavedChats'
+import { chatApi } from '@/features/chat/api/chat.api'
 import ChatInput from '@/features/chat/components/ChatInput.vue'
 import MessageList from '@/features/chat/components/MessageList.vue'
 import ModelSelector from '@/features/chat/components/ModelSelector.vue'
 import { useChat } from '@/features/chat/composables/useChat'
 import { MAX_MESSAGE_LENGTH } from '@/features/chat/types'
 
-// A single invocation owns this page's temporary conversation. Returned refs stay reactive.
+const session = useSession()
+const { state: sessionState, isAuthPending, error: sessionError, logoutUnconfirmed } = session
+const authenticated = computed(() => sessionState.value.status === 'authenticated')
+const chat = useChat(chatApi, {
+  useGuestContext: () => sessionState.value.status === 'guest',
+  canSend: () =>
+    sessionState.value.status === 'guest' || (authenticated.value && saved.canSend.value),
+  submission: (request, turnId) => {
+    if (authenticated.value) return saved.submission(request, turnId)
+    if (sessionState.value.status !== 'guest') return
+    return {
+      send: (signal, onEvent) => chatApi.streamMessage(request, signal, onEvent),
+      settled: () => {},
+    }
+  },
+})
+const saved = useSavedChats(session.authorize, chat)
+const {
+  summaries,
+  active,
+  cursor,
+  olderTurnsBefore,
+  loadingList,
+  loadingTurns,
+  mutating,
+  error: savedError,
+  unresolved,
+  canNavigate,
+  needsReload,
+} = saved
+watch(
+  session.sessionVersion,
+  () => {
+    saved.reset()
+  },
+  { flush: 'sync' },
+)
+watch(
+  () => sessionState.value.status,
+  (status, _previous, onCleanup) => {
+    if (status !== 'authenticated') return
+    void saved.loadList()
+    onCleanup(saved.reset)
+  },
+)
+const composerDisabled = computed(
+  () =>
+    !chat.canUseModel.value ||
+    (sessionState.value.status !== 'guest' && !(authenticated.value && saved.canSend.value)),
+)
+
+// One display-history owner serves guest and saved chats; destructured refs stay reactive.
 const {
   draft,
   selectedModelId,
@@ -28,7 +84,7 @@ const {
   sendMessage,
   clearChat,
   stopGeneration,
-} = useChat()
+} = chat
 
 const composer = useTemplateRef<InstanceType<typeof ChatInput>>('composer')
 function clearConversation() {
@@ -50,11 +106,48 @@ function clearConversation() {
       </p>
     </header>
 
+    <AccountPanel
+      :state="sessionState"
+      :is-auth-pending="isAuthPending"
+      :error="sessionError"
+      :logout-unconfirmed="logoutUnconfirmed"
+      :authenticate="session.authenticate"
+      @logout="session.logout"
+      @restore="session.restore"
+      @guest="session.continueAsGuest"
+      @check="session.checkIdentity"
+    />
     <section class="chat-shell" aria-labelledby="conversation-heading">
+      <ConversationPanel
+        v-if="authenticated"
+        :items="summaries"
+        :active="active"
+        :disabled="!canNavigate"
+        :reading="loadingTurns"
+        :revision-ready="!needsReload"
+        :loading="loadingList"
+        :more="cursor !== null"
+        @select="saved.select"
+        @create="saved.mutate('create')"
+        @rename="saved.mutate('rename', $event)"
+        @delete="saved.mutate('delete')"
+        @more="saved.loadList(true)"
+        @reload="saved.loadList()"
+      />
       <header class="conversation-header">
-        <h2 id="conversation-heading" class="conversation-heading">Conversation</h2>
-        <p class="connection-label">Temporary AI chat</p>
-        <button class="clear-button" type="button" :disabled="!canClear" @click="clearConversation">
+        <h2 id="conversation-heading" class="conversation-heading">
+          {{ active?.title ?? 'Conversation' }}
+        </h2>
+        <p class="connection-label">
+          {{ authenticated ? 'Saved account chat' : 'Temporary AI chat' }}
+        </p>
+        <button
+          v-if="sessionState.status === 'guest'"
+          class="clear-button"
+          type="button"
+          :disabled="!canClear"
+          @click="clearConversation"
+        >
           Clear conversation
         </button>
       </header>
@@ -88,7 +181,7 @@ function clearConversation() {
         </button>
       </div>
 
-      <p class="context-note">
+      <p v-if="!authenticated" class="context-note">
         Uses up to 4 recent successful exchanges; older messages may not be included.
         {{ contextPairCount }} exchange(s) available for the next send; the server may include
         fewer.
@@ -99,7 +192,7 @@ function clearConversation() {
         guidance, failed and interrupted turns are excluded; after a clarification, restate your
         question.
       </p>
-      <p class="context-note">
+      <p v-if="!authenticated" class="context-note">
         Guest conversation is not saved by this app. Clear removes it locally and stops waiting;
         provider processing may continue after Stop or Clear. A new send may consume additional
         quota.
@@ -109,6 +202,48 @@ function clearConversation() {
         confirm server reachability.
       </p>
 
+      <template v-if="authenticated">
+        <p class="context-note">
+          The server builds context from up to four successful saved exchanges, including older
+          pages and across model changes. Stop may race with saving; a reload checks for a committed
+          reply.
+        </p>
+        <p v-if="savedError" class="context-note error-text" role="alert">{{ savedError }}</p>
+        <p v-if="loadingTurns || mutating" class="context-note" role="status">
+          Updating saved conversation…
+        </p>
+        <p v-if="unresolved" class="context-note" role="status">
+          Delivery is incomplete. A missing result on reload is inconclusive. Reload manually later
+          or dismiss this local attempt. Generation is never retried automatically.
+        </p>
+        <button
+          v-if="active"
+          class="catalog-button"
+          type="button"
+          :disabled="isPending || loadingTurns || mutating"
+          @click="saved.loadTurns()"
+        >
+          {{ needsReload ? 'Reload saved chat before sending' : 'Reload saved chat' }}
+        </button>
+        <button
+          v-if="unresolved"
+          class="catalog-button"
+          type="button"
+          :disabled="isPending || loadingTurns"
+          @click="saved.dismissIncomplete"
+        >
+          Dismiss incomplete attempts locally
+        </button>
+        <button
+          v-if="olderTurnsBefore !== null"
+          class="catalog-button"
+          type="button"
+          :disabled="isPending || loadingTurns || mutating"
+          @click="saved.loadTurns(true)"
+        >
+          Load older messages
+        </button>
+      </template>
       <MessageList :messages="messages">
         <template #empty>
           <p class="empty-title">No messages yet</p>
@@ -127,13 +262,14 @@ function clearConversation() {
           Response failed. Review the error beside your message; you can send a new message.
         </p>
         <p v-else-if="!isEmpty">Response received.</p>
+        <p v-else-if="authenticated">Choose a saved chat or create a new one.</p>
         <p v-else>Temporary guest chat. Clearing or reloading removes all messages.</p>
       </div>
       <ChatInput
         ref="composer"
         v-model="draft"
         :pending="isPending"
-        :disabled="!canUseModel"
+        :disabled="composerDisabled"
         :max-length="MAX_MESSAGE_LENGTH"
         @submit="sendMessage"
         @stop="stopGeneration"
